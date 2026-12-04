@@ -202,6 +202,22 @@ export default function App() {
     motionRing: [] as string[],
     lastRingSample: 0,
     postBurst: null as { captureId: number; remaining: number; lastTick: number } | null,
+    focusCrop: {
+      sourceX: 0.5,
+      sourceY: 0.44,
+      anchorX: 0.5,
+      anchorY: 0.44,
+      lastCropX: 0,
+      lastCropY: 0,
+      lastCropW: 640,
+      lastCropH: 800,
+      lastBaseX: 0,
+      lastBaseY: 0,
+      lastBaseW: 640,
+      lastBaseH: 800,
+      lastMirrored: false,
+      effectiveFocus: { x: 0.5, y: 0.44 },
+    },
     fpsFrames: 0,
     fpsLastTime: performance.now(),
     lastFps: 60,
@@ -448,6 +464,12 @@ export default function App() {
     const next: 'user' | 'environment' = facingMode === 'user' ? 'environment' : 'user';
     setFacingMode(next);
     engineRef.current.facingMode = next;
+    engineRef.current.focusCrop.sourceX = 0.5;
+    engineRef.current.focusCrop.sourceY = 0.44;
+    engineRef.current.focusCrop.anchorX = 0.5;
+    engineRef.current.focusCrop.anchorY = 0.44;
+    engineRef.current.focusCrop.effectiveFocus = { x: 0.5, y: 0.44 };
+    setPro((p) => ({ ...p, focusPoint: { x: 0.5, y: 0.44 } }));
     if (engineRef.current.inputType === 'webcam') {
       await startLiveWebcam(next);
     } else {
@@ -457,11 +479,18 @@ export default function App() {
 
   const setZoomLevel = useCallback(async (newZoom: number) => {
     const z = Math.max(1.0, Math.min(8.0, Number(newZoom) || 1.0));
+    const fc = engineRef.current.focusCrop;
+    fc.anchorX = fc.sourceX;
+    fc.anchorY = fc.sourceY;
+    const isCenteredAnchor = Math.hypot(fc.anchorX - 0.5, fc.anchorY - 0.5) < 0.06;
+
     setPro((p) => ({ ...p, zoom: z }));
     if (engineRef.current.inputType === 'webcam' && webcamStreamRef.current && engineRef.current.hardwareZoom.supported) {
       try {
         const track = webcamStreamRef.current.getVideoTracks()[0];
-        const hwTarget = Math.max(engineRef.current.hardwareZoom.min, Math.min(engineRef.current.hardwareZoom.max, z));
+        const hwTarget = isCenteredAnchor
+          ? Math.max(engineRef.current.hardwareZoom.min, Math.min(engineRef.current.hardwareZoom.max, z))
+          : engineRef.current.hardwareZoom.min;
         await track.applyConstraints({ advanced: [{ zoom: hwTarget } as MediaTrackConstraintSet] });
       } catch {
         // fallback to digital zoom
@@ -486,10 +515,11 @@ export default function App() {
 
       const eng = engineRef.current;
       const now = performance.now();
+      const effFocus = eng.focusCrop.effectiveFocus;
       if (['mono', 'phosphor', 'amber', 'invert', 'braille'].includes(eng.mode)) {
         renderAsciiAndBrailleModes(ctx, work, w, h, eng.mode, eng.studio.density, eng.studio.contrast, eng.studio.noiseGate);
       } else {
-        renderVisualModes(ctx, work, fxC, effC, w, h, eng.mode, now, eng.pro.focusPoint);
+        renderVisualModes(ctx, work, fxC, effC, w, h, eng.mode, now, effFocus);
       }
       if (flashFill) {
         ctx.save();
@@ -780,7 +810,14 @@ export default function App() {
           engineRef.current.eyes.ly = pupils.ly;
           engineRef.current.eyes.rx = pupils.rx;
           engineRef.current.eyes.ry = pupils.ry;
-          setPro((p) => ({ ...p, focusPoint: { x: (pupils.lx + pupils.rx) * 0.5, y: (pupils.ly + pupils.ry) * 0.5 } }));
+          const fx = (pupils.lx + pupils.rx) * 0.5;
+          const fy = (pupils.ly + pupils.ry) * 0.5;
+          engineRef.current.focusCrop.sourceX = fx;
+          engineRef.current.focusCrop.sourceY = fy;
+          engineRef.current.focusCrop.anchorX = fx;
+          engineRef.current.focusCrop.anchorY = fy;
+          engineRef.current.focusCrop.effectiveFocus = { x: fx, y: fy };
+          setPro((p) => ({ ...p, focusPoint: { x: fx, y: fy } }));
           syncCanvasDimensions();
           triggerMatrix('cascade');
           showToast(`Loaded ${file.name}`);
@@ -892,8 +929,10 @@ export default function App() {
               fxC.height = workH;
             }
 
+            const fc = eng.focusCrop;
+            const isCenteredAnchor = Math.hypot(fc.anchorX - 0.5, fc.anchorY - 0.5) < 0.06;
             const hwCovered =
-              eng.inputType === 'webcam' && eng.hardwareZoom.supported
+              eng.inputType === 'webcam' && eng.hardwareZoom.supported && isCenteredAnchor
                 ? Math.min(eng.pro.zoom, eng.hardwareZoom.max)
                 : 1.0;
             const digitalZoom = Math.max(1.0, eng.pro.zoom / hwCovered);
@@ -904,14 +943,39 @@ export default function App() {
             } else if (sourceAspect < targetAspect) {
               baseCropH = sw / targetAspect;
             }
+            const baseCropX = (sw - baseCropW) * 0.5;
+            const baseCropY = (sh - baseCropH) * 0.5;
             const cropW = baseCropW / digitalZoom;
             const cropH = baseCropH / digitalZoom;
-            const cropX = (sw - cropW) * 0.5;
-            const cropY = (sh - cropH) * 0.5;
+            const anchorPxX = baseCropX + fc.anchorX * baseCropW;
+            const anchorPxY = baseCropY + fc.anchorY * baseCropH;
+            const cropX = Math.max(baseCropX, Math.min(baseCropX + baseCropW - cropW, anchorPxX - cropW * 0.5));
+            const cropY = Math.max(baseCropY, Math.min(baseCropY + baseCropH - cropH, anchorPxY - cropH * 0.5));
+            const isMirrored = eng.inputType === 'webcam' && eng.facingMode === 'user';
+
+            fc.lastCropX = cropX;
+            fc.lastCropY = cropY;
+            fc.lastCropW = cropW;
+            fc.lastCropH = cropH;
+            fc.lastBaseX = baseCropX;
+            fc.lastBaseY = baseCropY;
+            fc.lastBaseW = baseCropW;
+            fc.lastBaseH = baseCropH;
+            fc.lastMirrored = isMirrored;
+
+            const focusPxX = baseCropX + fc.sourceX * baseCropW;
+            const focusPxY = baseCropY + fc.sourceY * baseCropH;
+            const projX = (focusPxX - cropX) / Math.max(1, cropW);
+            const projY = (focusPxY - cropY) / Math.max(1, cropH);
+            const effFocus = {
+              x: Math.max(0.02, Math.min(0.98, isMirrored ? 1 - projX : projX)),
+              y: Math.max(0.02, Math.min(0.98, projY)),
+            };
+            fc.effectiveFocus = effFocus;
 
             if (eng.inputType === 'webcam' && webcamVideoRef.current && webcamVideoRef.current.readyState >= 2) {
               fxCtx.save();
-              if (eng.facingMode === 'user') {
+              if (isMirrored) {
                 fxCtx.translate(workW, 0);
                 fxCtx.scale(-1, 1);
               }
@@ -967,6 +1031,12 @@ export default function App() {
               eng.inputType !== 'webcam' &&
               (Math.abs(gazeAmpX) > 1e-5 || Math.abs(gazeAmpY) > 1e-5 || E.blink > 0.01);
 
+            const eyeLxWork = (E.lx * sw - cropX) / Math.max(1, cropW);
+            const eyeLyWork = (E.ly * sh - cropY) / Math.max(1, cropH);
+            const eyeRxWork = (E.rx * sw - cropX) / Math.max(1, cropW);
+            const eyeRyWork = (E.ry * sh - cropY) / Math.max(1, cropH);
+            const eyeRadiusWork = E.radius * (baseCropW / Math.max(1, cropW));
+
             let lumAccum = 0;
             let lumSamples = 0;
 
@@ -984,16 +1054,16 @@ export default function App() {
                     const dx = u - cx;
                     const dy = (v - cy) * 1.35;
                     const d = Math.hypot(dx, dy);
-                    if (d < E.radius) {
-                      const falloff = Math.cos((d / E.radius) * Math.PI * 0.5);
+                    if (d < eyeRadiusWork) {
+                      const falloff = Math.cos((d / eyeRadiusWork) * Math.PI * 0.5);
                       const w2 = falloff * falloff;
                       su -= gazeAmpX * w2;
                       sv -= gazeAmpY * w2;
                       if (E.blink > 0.01) sv = cy + (sv - cy) / Math.max(0.08, 1 - E.blink * 0.88 * w2);
                     }
                   };
-                  warpEye(E.lx, E.ly);
-                  warpEye(E.rx, E.ry);
+                  warpEye(eyeLxWork, eyeLyWork);
+                  warpEye(eyeRxWork, eyeRyWork);
                 }
 
                 const sx = Math.max(0, Math.min(workW - 1, Math.round(su * (workW - 1))));
@@ -1034,6 +1104,11 @@ export default function App() {
                 }
               : eng.detail;
 
+            const effPro =
+              effFocus.x === eng.pro.focusPoint.x && effFocus.y === eng.pro.focusPoint.y
+                ? eng.pro
+                : { ...eng.pro, focusPoint: effFocus };
+
             applyStudioGradingAndDetail(oData, workW, workH, now, {
               light: effLight,
               color: eng.color,
@@ -1041,7 +1116,7 @@ export default function App() {
               fx: eng.fx,
               wbKelvin: eng.studio.wbKelvin,
               wbTint: eng.studio.wbTint,
-              focusPoint: eng.pro.focusPoint,
+              focusPoint: effFocus,
               focusMode: eng.pro.focusMode,
             });
 
@@ -1062,7 +1137,7 @@ export default function App() {
               workW,
               workH,
               now,
-              eng.pro,
+              effPro,
               eng.computational,
               () => {
                 eng.computational.leActive = false;
@@ -1101,10 +1176,10 @@ export default function App() {
                 eng.studio.noiseGate
               );
             } else {
-              renderVisualModes(outCtx, workC, fxC, effC, w, h, eng.mode, now, eng.pro.focusPoint);
+              renderVisualModes(outCtx, workC, fxC, effC, w, h, eng.mode, now, effFocus);
             }
 
-            applyPostOverlaysAndCinemaFx(outCtx, out, w, h, now, eng.fx, eng.pro);
+            applyPostOverlaysAndCinemaFx(outCtx, out, w, h, now, eng.fx, effPro);
             outCtx.restore();
 
             // Sample Motion Photo pre- & post-shutter frames continuously when enabled
@@ -1155,7 +1230,7 @@ export default function App() {
               w,
               h,
               now,
-              eng.pro,
+              effPro,
               eng.light.exposure + shiftMeta.meterShift,
               eng.avgSceneLum,
               eng.isRecording,
@@ -1307,7 +1382,18 @@ export default function App() {
       engineRef.current.eyes.ly = pupils.ly;
       engineRef.current.eyes.rx = pupils.rx;
       engineRef.current.eyes.ry = pupils.ry;
-      setPro((p) => ({ ...p, focusPoint: { x: (pupils.lx + pupils.rx) * 0.5, y: (pupils.ly + pupils.ry) * 0.5 } }));
+      const fx = (pupils.lx + pupils.rx) * 0.5;
+      const fy = (pupils.ly + pupils.ry) * 0.5;
+      engineRef.current.focusCrop.sourceX = fx;
+      engineRef.current.focusCrop.sourceY = fy;
+      engineRef.current.focusCrop.anchorX = fx;
+      engineRef.current.focusCrop.anchorY = fy;
+      engineRef.current.focusCrop.effectiveFocus = { x: fx, y: fy };
+      setPro((p) => ({
+        ...p,
+        focusPoint: { x: fx, y: fy },
+        tiltShift: { ...p.tiltShift, x: Math.round(fx * 100), y: Math.round(fy * 100) },
+      }));
       showToast('Focus & exposure calibrated');
     }
   };
@@ -1425,9 +1511,27 @@ export default function App() {
           onClick={(e) => {
             const rect = e.currentTarget.getBoundingClientRect();
             if (rect.width <= 0 || rect.height <= 0) return;
-            const nx = Math.max(0.08, Math.min(0.92, (e.clientX - rect.left) / rect.width));
-            const ny = Math.max(0.08, Math.min(0.92, (e.clientY - rect.top) / rect.height));
-            setPro((p) => ({ ...p, focusPoint: { x: nx, y: ny } }));
+            const nx = Math.max(0.04, Math.min(0.96, (e.clientX - rect.left) / rect.width));
+            const ny = Math.max(0.04, Math.min(0.96, (e.clientY - rect.top) / rect.height));
+            const fc = engineRef.current.focusCrop;
+            const dispU = fc.lastMirrored ? 1 - nx : nx;
+            const dispV = ny;
+            const px = fc.lastCropX + dispU * fc.lastCropW;
+            const py = fc.lastCropY + dispV * fc.lastCropH;
+            const srcU = Math.max(0.02, Math.min(0.98, (px - fc.lastBaseX) / Math.max(1, fc.lastBaseW)));
+            const srcV = Math.max(0.02, Math.min(0.98, (py - fc.lastBaseY) / Math.max(1, fc.lastBaseH)));
+            fc.sourceX = srcU;
+            fc.sourceY = srcV;
+            fc.effectiveFocus = { x: nx, y: ny };
+            if (engineRef.current.pro.zoom <= 1.02) {
+              fc.anchorX = srcU;
+              fc.anchorY = srcV;
+            }
+            setPro((p) => ({
+              ...p,
+              focusPoint: { x: nx, y: ny },
+              tiltShift: { ...p.tiltShift, x: Math.round(nx * 100), y: Math.round(ny * 100) },
+            }));
             revealFocusHud();
           }}
           onPointerMove={(e) => {
@@ -1606,6 +1710,11 @@ export default function App() {
           leActive={leActive}
           onClose={() => setActiveDrawer('none')}
           onResetPro={() => {
+            engineRef.current.focusCrop.sourceX = 0.5;
+            engineRef.current.focusCrop.sourceY = 0.44;
+            engineRef.current.focusCrop.anchorX = 0.5;
+            engineRef.current.focusCrop.anchorY = 0.44;
+            engineRef.current.focusCrop.effectiveFocus = { x: 0.5, y: 0.44 };
             setPro(createDefaultProState());
             showToast('Optics reset');
           }}

@@ -386,7 +386,7 @@ export function applyStudioGradingAndDetail(
   }
 
   // Quick Focus Mode or FX Blur
-  const quickSoft = focusMode === 'soft' ? 28 : 0;
+  const quickSoft = focusMode === 'soft' ? 42 : 0;
   const effBlurAmt = FX.blur.on ? Math.max(FX.blur.amount, quickSoft) : quickSoft;
   const effBlurMode = FX.blur.on ? FX.blur.mode : focusMode === 'soft' ? 'radial' : 'uniform';
 
@@ -405,6 +405,7 @@ export function applyStudioGradingAndDetail(
     const bb = computeSeparableBoxBlur(bArr, workW, workH, rad);
     const cx = focusPoint.x;
     const cy = focusPoint.y;
+    const aspect = Math.min(1.25, Math.max(0.8, workW / Math.max(1, workH)));
     for (let y = 0; y < workH; y++) {
       const v = y / workH;
       for (let x = 0; x < workW; x++) {
@@ -413,7 +414,7 @@ export function applyStudioGradingAndDetail(
         const dst = p * 4;
         const wBlur =
           effBlurMode === 'radial'
-            ? Math.max(0, Math.min(1, (Math.hypot((u - cx) * 1.1, v - cy) - 0.14) / 0.42))
+            ? Math.max(0, Math.min(1, (Math.hypot((u - cx) * aspect, v - cy) - 0.12) / 0.34))
             : 1.0;
         oData[dst] = rArr[p] * (1 - wBlur) + rb[p] * wBlur;
         oData[dst + 1] = gArr[p] * (1 - wBlur) + gb[p] * wBlur;

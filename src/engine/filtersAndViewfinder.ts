@@ -37,15 +37,32 @@ export function computeSubjectMask(
   const total = workW * workH;
   const mask = new Float32Array(total);
   const cx = focusPoint.x;
-  const cy = focusPoint.y + 0.04;
-  const radScale = 0.22 + (radiusSetting / 100) * 0.38;
+  const cy = focusPoint.y;
+  const focalRadius = 0.085 + (radiusSetting / 100) * 0.21;
+  const innerRadius = focalRadius * 0.55;
+  const outerRadius = focalRadius * 1.75;
+  const aspect = Math.min(1.25, Math.max(0.8, workW / Math.max(1, workH)));
 
   const sx = Math.max(0, Math.min(workW - 1, Math.round(cx * workW)));
   const sy = Math.max(0, Math.min(workH - 1, Math.round(cy * workH)));
-  const si = (sy * workW + sx) * 4;
-  const refR = oData[si];
-  const refG = oData[si + 1];
-  const refB = oData[si + 2];
+  let refR = 0;
+  let refG = 0;
+  let refB = 0;
+  let refCount = 0;
+  for (let dy = -1; dy <= 1; dy++) {
+    const yy = Math.max(0, Math.min(workH - 1, sy + dy));
+    for (let dx = -1; dx <= 1; dx++) {
+      const xx = Math.max(0, Math.min(workW - 1, sx + dx));
+      const si = (yy * workW + xx) * 4;
+      refR += oData[si];
+      refG += oData[si + 1];
+      refB += oData[si + 2];
+      refCount++;
+    }
+  }
+  refR /= refCount;
+  refG /= refCount;
+  refB /= refCount;
 
   for (let y = 0; y < workH; y++) {
     const v = y / workH;
@@ -54,16 +71,21 @@ export function computeSubjectMask(
       const p = y * workW + x;
       const i = p * 4;
 
-      const headDist = Math.hypot((u - cx) / (radScale * 0.78), (v - (cy - 0.04)) / (radScale * 0.95));
-      const torsoDist = Math.hypot((u - cx) / (radScale * 1.45), (v - 0.88) / 0.38);
-      const spatialPrior = Math.max(0, 1 - Math.min(headDist, torsoDist));
+      const dist = Math.hypot((u - cx) * aspect, v - cy);
+      if (dist <= innerRadius) {
+        mask[p] = 1;
+        continue;
+      }
+      if (dist >= outerRadius) {
+        mask[p] = 0;
+        continue;
+      }
 
+      const tDist = 1 - (dist - innerRadius) / Math.max(0.001, outerRadius - innerRadius);
       const cDist = Math.hypot(oData[i] - refR, oData[i + 1] - refG, oData[i + 2] - refB) / 442;
-      const isSkin = oData[i] > 60 && oData[i] > oData[i + 1] && oData[i + 1] > oData[i + 2] ? 0.25 : 0;
-      const affinity = Math.max(0, (1 - cDist * 1.4) * 0.45 + isSkin);
-
-      const rawMask = Math.min(1, spatialPrior * 1.15 + affinity * spatialPrior * 0.85);
-      mask[p] = rawMask > 0.62 ? 1 : rawMask < 0.22 ? 0 : (rawMask - 0.22) / 0.4;
+      const colorMatch = Math.max(0, 1 - cDist * 2.2);
+      const rawMask = Math.max(0, Math.min(1, tDist * (0.65 + 0.55 * colorMatch)));
+      mask[p] = rawMask * rawMask * (3 - 2 * rawMask);
     }
   }
   return computeSeparableBoxBlur(mask, workW, workH, 2);
@@ -294,10 +316,10 @@ export function applyCinemaProPreEffects(
       bArr[p] = oData[i + 2];
     }
     const maxBlurRad = Math.max(
-      P.portraitBlur.on || quickPortrait ? Math.round(((P.portraitBlur.on ? P.portraitBlur.blur : 58) / 100) * 14) : 0,
+      P.portraitBlur.on || quickPortrait ? Math.round(((P.portraitBlur.on ? P.portraitBlur.blur : 72) / 100) * 14) : 0,
       P.bokeh.on ? Math.round((P.bokeh.size / 38) * 12) : 0,
       P.miniature.on ? Math.round((P.miniature.blur / 100) * 14) : 0,
-      P.tiltShift.on || quickTilt ? Math.round(((P.tiltShift.on ? P.tiltShift.blur : 62) / 100) * 14) : 0,
+      P.tiltShift.on || quickTilt ? Math.round(((P.tiltShift.on ? P.tiltShift.blur : 66) / 100) * 14) : 0,
       4
     );
     const rb = computeSeparableBoxBlur(rArr, workW, workH, maxBlurRad);
@@ -319,7 +341,7 @@ export function applyCinemaProPreEffects(
         let blurWeight = 0;
         if ((P.portraitBlur.on || quickPortrait || P.bokeh.on) && subjMask) {
           const bgFactor = 1 - subjMask[p];
-          const portAmt = P.portraitBlur.on ? P.portraitBlur.blur / 100 : quickPortrait ? 0.65 : 0.6;
+          const portAmt = P.portraitBlur.on ? P.portraitBlur.blur / 100 : quickPortrait ? 0.78 : 0.68;
           blurWeight = Math.max(blurWeight, bgFactor * portAmt);
         }
         if (P.miniature.on) {
@@ -589,6 +611,8 @@ export function renderVisualModes(
     const isVig = mode === 'radial_vignette_blur';
     const strength = isVig ? 0.12 : 0.08;
     const steps = isVig ? 12 : 10;
+    const fx = focusPoint.x;
+    const fy = focusPoint.y;
     ctx.save();
     ctx.clearRect(0, 0, w, h);
     ctx.drawImage(workCanvas, 0, 0, w, h);
@@ -597,8 +621,8 @@ export function renderVisualModes(
       const scale = 1 + t * strength;
       const nw = w * scale;
       const nh = h * scale;
-      const nx = (w - nw) * 0.5;
-      const ny = (h - nh) * 0.5;
+      const nx = (w - nw) * fx;
+      const ny = (h - nh) * fy;
       ctx.globalAlpha = (1 - t * 0.65) * (0.28 / Math.sqrt(steps));
       ctx.drawImage(workCanvas, nx, ny, nw, nh);
     }
@@ -607,10 +631,15 @@ export function renderVisualModes(
     ctx.fillRect(0, 0, w, h);
     if (isVig) {
       ctx.globalAlpha = 1;
-      const cx = w * 0.5;
-      const cy = h * 0.5;
-      const outerR = Math.hypot(cx, cy);
-      const grad = ctx.createRadialGradient(cx, cy, outerR * 0.28, cx, cy, outerR * 0.88);
+      const cx = w * fx;
+      const cy = h * fy;
+      const outerR = Math.max(
+        Math.hypot(cx, cy),
+        Math.hypot(w - cx, cy),
+        Math.hypot(cx, h - cy),
+        Math.hypot(w - cx, h - cy)
+      );
+      const grad = ctx.createRadialGradient(cx, cy, outerR * 0.22, cx, cy, outerR * 0.85);
       grad.addColorStop(0, 'rgba(0, 0, 0, 0)');
       grad.addColorStop(0.65, 'rgba(0, 0, 0, 0.45)');
       grad.addColorStop(1, 'rgba(0, 0, 0, 0.98)');
@@ -1252,14 +1281,15 @@ export function renderVisualModes(
     const od = out.data;
     const cx = focusPoint.x;
     const cy = focusPoint.y;
+    const aspect = Math.min(1.25, Math.max(0.8, workW / Math.max(1, workH)));
     for (let y = 0; y < workH; y++) {
       const v = y / workH;
       for (let x = 0; x < workW; x++) {
         const u = x / workW;
         const p = y * workW + x;
         const dst = p * 4;
-        const dist = mode === 'selective_blur' ? Math.abs(v - cy) * 1.65 : Math.hypot((u - cx) * 1.1, v - cy);
-        const t = Math.max(0, Math.min(1, (dist - 0.16) / 0.36));
+        const dist = mode === 'selective_blur' ? Math.abs(v - cy) * 1.65 : Math.hypot((u - cx) * aspect, v - cy);
+        const t = Math.max(0, Math.min(1, (dist - 0.14) / 0.32));
         od[dst] = rArr[p] * (1 - t) + rb[p] * t;
         od[dst + 1] = gArr[p] * (1 - t) + gb[p] * t;
         od[dst + 2] = bArr[p] * (1 - t) + bb[p] * t;
@@ -1877,15 +1907,19 @@ export function applyPostOverlaysAndCinemaFx(
     const alpha = (P.bokeh.intensity / 100) * 0.48;
     const rBase = P.bokeh.size * (w / 420);
     const spots: [number, number, number, string][] = [
-      [0.12, 0.18, 1.0, `rgba(255, 220, 150, ${alpha})`],
-      [0.86, 0.22, 1.15, `rgba(251, 176, 98, ${alpha})`],
-      [0.16, 0.68, 0.9, `rgba(253, 186, 116, ${alpha})`],
-      [0.88, 0.64, 1.05, `rgba(244, 114, 182, ${alpha})`],
-      [0.24, 0.34, 0.78, `rgba(254, 240, 138, ${alpha * 0.85})`],
-      [0.78, 0.42, 0.82, `rgba(167, 243, 208, ${alpha * 0.85})`],
+      [0.12, 0.18, 1.0, 'rgba(255, 220, 150,'],
+      [0.86, 0.22, 1.15, 'rgba(251, 176, 98,'],
+      [0.16, 0.68, 0.9, 'rgba(253, 186, 116,'],
+      [0.88, 0.64, 1.05, 'rgba(244, 114, 182,'],
+      [0.24, 0.34, 0.78, 'rgba(254, 240, 138,'],
+      [0.78, 0.42, 0.82, 'rgba(167, 243, 208,'],
     ];
-    for (const [bx, by, scale, col] of spots) {
-      drawBokehShape(ctx, w * bx, h * by, rBase * scale, P.bokeh.shape, col);
+    for (const [bx, by, scale, colPrefix] of spots) {
+      const fDist = Math.hypot(bx - P.focusPoint.x, by - P.focusPoint.y);
+      const fade = Math.max(0, Math.min(1, (fDist - 0.14) / 0.22));
+      if (fade > 0.04) {
+        drawBokehShape(ctx, w * bx, h * by, rBase * scale, P.bokeh.shape, `${colPrefix} ${(alpha * fade).toFixed(3)})`);
+      }
     }
     ctx.restore();
   }

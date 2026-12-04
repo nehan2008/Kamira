@@ -71,7 +71,7 @@ export const CameraTopBar: React.FC<CameraTopBarProps> = ({
           aria-label={`Flash ${flashMode}`}
         >
           <Zap className="w-4 h-4 stroke-[1.75]" />
-          <span className="hidden xs:inline sm:inline capitalize">{flashMode}</span>
+          <span className="text-[10px] sm:text-[11px] uppercase tracking-wide">{flashMode}</span>
         </button>
 
         <button

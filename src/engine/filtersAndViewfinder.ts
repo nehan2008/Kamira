@@ -499,6 +499,32 @@ export function renderAsciiAndBrailleModes(
   return { cols, rows };
 }
 
+function clampByte(v: number, min = 0, max = 255): number {
+  return v < min ? min : v > max ? max : v;
+}
+
+function scaledPx(w: number, ratio: number, fullMin: number): number {
+  return w < 120 ? Math.max(5, Math.round(w * ratio)) : Math.max(fullMin, Math.round(w * ratio));
+}
+
+function roundRectPath(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+) {
+  const rad = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + rad, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rad);
+  ctx.arcTo(x + w, y + h, x, y + h, rad);
+  ctx.arcTo(x, y + h, x, y, rad);
+  ctx.arcTo(x, y, x + w, y, rad);
+  ctx.closePath();
+}
+
 export function renderVisualModes(
   ctx: CanvasRenderingContext2D,
   workCanvas: HTMLCanvasElement,
@@ -517,6 +543,375 @@ export function renderVisualModes(
   const fxCtx = fxCanvas.getContext('2d', { willReadFrequently: true });
   const effCtx = effCanvas.getContext('2d', { willReadFrequently: true });
   if (!workCtx || !fxCtx || !effCtx) return;
+
+  if (mode === 'dreamy_pastel_haze') {
+    const amount = 0.65;
+    const src = workCtx.getImageData(0, 0, workW, workH).data;
+    const total = workW * workH;
+    const rArr = new Float32Array(total);
+    const gArr = new Float32Array(total);
+    const bArr = new Float32Array(total);
+    for (let i = 0, p = 0; i < src.length; i += 4, p++) {
+      rArr[p] = src[i];
+      gArr[p] = src[i + 1];
+      bArr[p] = src[i + 2];
+    }
+    const radius = Math.max(2, Math.round(Math.min(workW, workH) * 0.025));
+    const rb = computeSeparableBoxBlur(rArr, workW, workH, radius);
+    const gb = computeSeparableBoxBlur(gArr, workW, workH, radius);
+    const bb = computeSeparableBoxBlur(bArr, workW, workH, radius);
+    const out = fxCtx.createImageData(workW, workH);
+    const od = out.data;
+    const blend = amount * 0.6;
+    const veil = amount * 0.22;
+    for (let p = 0; p < total; p++) {
+      const dst = p * 4;
+      // Original + soft blur blend
+      let r = rArr[p] * (1 - blend) + rb[p] * blend;
+      let g = gArr[p] * (1 - blend) + gb[p] * blend;
+      let b = bArr[p] * (1 - blend) + bb[p] * blend;
+      // Screen blend with #f6f3ec (246, 243, 236) at veil alpha
+      r = 255 - ((255 - r) * (255 - 246 * veil)) / 255;
+      g = 255 - ((255 - g) * (255 - 243 * veil)) / 255;
+      b = 255 - ((255 - b) * (255 - 236 * veil)) / 255;
+      // Lifted pastel haze contrast curve
+      od[dst] = clampByte(14 + (r - 128) * 0.84 + 128);
+      od[dst + 1] = clampByte(14 + (g - 128) * 0.84 + 128);
+      od[dst + 2] = clampByte(16 + (b - 128) * 0.84 + 128);
+      od[dst + 3] = 255;
+    }
+    fxCtx.putImageData(out, 0, 0);
+    ctx.drawImage(fxCanvas, 0, 0, w, h);
+    return;
+  }
+
+  if (mode === 'radial_zoom_blur' || mode === 'radial_vignette_blur') {
+    const isVig = mode === 'radial_vignette_blur';
+    const strength = isVig ? 0.12 : 0.08;
+    const steps = isVig ? 12 : 10;
+    ctx.save();
+    ctx.clearRect(0, 0, w, h);
+    ctx.drawImage(workCanvas, 0, 0, w, h);
+    for (let i = 1; i <= steps; i++) {
+      const t = i / steps;
+      const scale = 1 + t * strength;
+      const nw = w * scale;
+      const nh = h * scale;
+      const nx = (w - nw) * 0.5;
+      const ny = (h - nh) * 0.5;
+      ctx.globalAlpha = (1 - t * 0.65) * (0.28 / Math.sqrt(steps));
+      ctx.drawImage(workCanvas, nx, ny, nw, nh);
+    }
+    ctx.globalAlpha = 0.08;
+    ctx.fillStyle = '#f5e8c8';
+    ctx.fillRect(0, 0, w, h);
+    if (isVig) {
+      ctx.globalAlpha = 1;
+      const cx = w * 0.5;
+      const cy = h * 0.5;
+      const outerR = Math.hypot(cx, cy);
+      const grad = ctx.createRadialGradient(cx, cy, outerR * 0.28, cx, cy, outerR * 0.88);
+      grad.addColorStop(0, 'rgba(0, 0, 0, 0)');
+      grad.addColorStop(0.65, 'rgba(0, 0, 0, 0.45)');
+      grad.addColorStop(1, 'rgba(0, 0, 0, 0.98)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, w, h);
+    }
+    ctx.restore();
+    return;
+  }
+
+  if (mode === 'soft_grain_time_feel') {
+    const src = workCtx.getImageData(0, 0, workW, workH).data;
+    const total = workW * workH;
+    const rArr = new Float32Array(total);
+    const gArr = new Float32Array(total);
+    const bArr = new Float32Array(total);
+    for (let i = 0, p = 0; i < src.length; i += 4, p++) {
+      rArr[p] = src[i];
+      gArr[p] = src[i + 1];
+      bArr[p] = src[i + 2];
+    }
+    const radius = Math.max(1, Math.round(Math.min(workW, workH) * 0.004));
+    const rb = computeSeparableBoxBlur(rArr, workW, workH, radius);
+    const gb = computeSeparableBoxBlur(gArr, workW, workH, radius);
+    const bb = computeSeparableBoxBlur(bArr, workW, workH, radius);
+    const out = fxCtx.createImageData(workW, workH);
+    const od = out.data;
+    const tick = Math.floor(now / 65);
+    for (let y = 0; y < workH; y++) {
+      for (let x = 0; x < workW; x++) {
+        const p = y * workW + x;
+        const dst = p * 4;
+        const grain = (((((x * 73856093) ^ (y * 19349663) ^ (tick * 83492791)) & 255) / 255) - 0.5) * 16;
+        od[dst] = clampByte(rArr[p] * 0.65 + rb[p] * 0.35 + grain);
+        od[dst + 1] = clampByte(gArr[p] * 0.65 + gb[p] * 0.35 + grain);
+        od[dst + 2] = clampByte(bArr[p] * 0.65 + bb[p] * 0.35 + grain);
+        od[dst + 3] = 255;
+      }
+    }
+    fxCtx.putImageData(out, 0, 0);
+    ctx.drawImage(fxCanvas, 0, 0, w, h);
+
+    const nowDate = new Date();
+    const timeStr = nowDate.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }).toLowerCase();
+    const label = `Just ${timeStr} feel✨`;
+    const fontSize = scaledPx(w, 0.036, 13);
+    ctx.save();
+    ctx.font = `600 ${fontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'bottom';
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
+    ctx.shadowBlur = w < 120 ? 2 : 5;
+    ctx.fillText(label, w * 0.04, h * 0.56);
+    ctx.restore();
+    return;
+  }
+
+  if (mode === 'rounded_life_at_card') {
+    const src = workCtx.getImageData(0, 0, workW, workH).data;
+    const out = fxCtx.createImageData(workW, workH);
+    const od = out.data;
+    for (let i = 0; i < src.length; i += 4) {
+      od[i] = clampByte(26 + src[i] * 0.86);
+      od[i + 1] = clampByte(21 + src[i + 1] * 0.80);
+      od[i + 2] = clampByte(18 + src[i + 2] * 0.70);
+      od[i + 3] = 255;
+    }
+    fxCtx.putImageData(out, 0, 0);
+
+    const nowDate = new Date();
+    const timeStr = nowDate.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }).toLowerCase();
+    const dayStr = nowDate.toLocaleDateString([], { weekday: 'long' });
+    const captionText = `life at ${timeStr}🤍🤞`;
+
+    ctx.save();
+    ctx.fillStyle = '#050505';
+    ctx.fillRect(0, 0, w, h);
+
+    const padX = w * 0.03;
+    const topPad = h * 0.13;
+    const botPad = h * 0.13;
+    const cardW = w - padX * 2;
+    const cardH = Math.max(w < 120 ? 20 : 40, h - topPad - botPad);
+    const radius = Math.min(cardW, cardH) * 0.14;
+
+    ctx.save();
+    roundRectPath(ctx, padX, topPad, cardW, cardH, radius);
+    ctx.clip();
+    ctx.drawImage(fxCanvas, padX, topPad, cardW, cardH);
+    ctx.restore();
+
+    const headerSize = scaledPx(w, 0.048, 15);
+    ctx.font = `500 ${headerSize}px "Comic Sans MS", "Bradley Hand", cursive, sans-serif`;
+    ctx.fillStyle = '#f2f2f2';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(`it's ${timeStr}`, w * 0.5, topPad * 0.55);
+
+    const capSize = scaledPx(w, 0.052, 16);
+    ctx.font = `700 ${capSize}px "Trebuchet MS", sans-serif`;
+    ctx.fillStyle = '#ffffff';
+    ctx.shadowColor = 'rgba(0,0,0,0.5)';
+    ctx.shadowBlur = w < 120 ? 2 : 6;
+    ctx.fillText(captionText, w * 0.5, topPad + cardH * 0.58);
+    ctx.shadowBlur = 0;
+
+    const daySize = scaledPx(w, 0.072, 20);
+    ctx.font = `italic 600 ${daySize}px "Brush Script MT", "Segoe Script", cursive`;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(dayStr, w * 0.5, h - botPad * 0.48);
+    ctx.restore();
+    return;
+  }
+
+  if (mode === 'rounded_portrait_time') {
+    const src = workCtx.getImageData(0, 0, workW, workH).data;
+    const out = fxCtx.createImageData(workW, workH);
+    const od = out.data;
+    for (let i = 0; i < src.length; i += 4) {
+      od[i] = clampByte((src[i] * 1.12 + 8 - 128) * 1.08 + 128);
+      od[i + 1] = clampByte((src[i + 1] * 1.01 + 2 - 128) * 1.05 + 128);
+      od[i + 2] = clampByte((src[i + 2] * 0.78 - 6 - 128) * 1.05 + 128);
+      od[i + 3] = 255;
+    }
+    fxCtx.putImageData(out, 0, 0);
+
+    const nowDate = new Date();
+    const timeStr = nowDate.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }).toLowerCase();
+
+    ctx.save();
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(0, 0, w, h);
+
+    const marginX = w * 0.05;
+    const marginY = h * 0.13;
+    const rw = w - marginX * 2;
+    const rh = Math.max(w < 120 ? 20 : 40, h - marginY * 2);
+    const rad = Math.min(rw, rh) * 0.24;
+
+    ctx.save();
+    roundRectPath(ctx, marginX, marginY, rw, rh, rad);
+    ctx.clip();
+    ctx.drawImage(fxCanvas, marginX, marginY, rw, rh);
+
+    const fontSize = scaledPx(w, 0.042, 14);
+    ctx.font = `500 ${fontSize}px "Trebuchet MS", sans-serif`;
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
+    ctx.shadowBlur = w < 120 ? 2 : 5;
+    ctx.fillText(timeStr, w * 0.5, marginY + rh * 0.025);
+    ctx.restore();
+    ctx.restore();
+    return;
+  }
+
+  if (mode === 'grunge_frame_stamp') {
+    const nowDate = new Date();
+    const topText = nowDate.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    const bottomText = nowDate.toLocaleDateString([], { weekday: 'long' }).toUpperCase();
+
+    ctx.save();
+    ctx.fillStyle = '#040404';
+    ctx.fillRect(0, 0, w, h);
+
+    const borderX = w * 0.14;
+    const topH = h * 0.17;
+    const botH = h * 0.17;
+    const innerW = w - borderX * 2;
+    const innerH = Math.max(w < 120 ? 20 : 40, h - topH - botH);
+
+    ctx.drawImage(workCanvas, borderX, topH, innerW, innerH);
+
+    const fontSize = scaledPx(w, 0.056, 18);
+    ctx.fillStyle = '#ffffff';
+    ctx.textBaseline = 'middle';
+    ctx.font = `900 ${fontSize}px Impact, "Arial Black", sans-serif`;
+    ctx.textAlign = 'left';
+    ctx.fillText(topText, borderX + innerW * 0.04, topH * 0.65);
+
+    ctx.textAlign = 'right';
+    const bx = borderX + innerW * 0.96;
+    const by = h - botH * 0.55;
+    ctx.fillText(bottomText, bx, by);
+    ctx.globalAlpha = 0.45;
+    ctx.fillText(bottomText, bx + (w < 120 ? 0.5 : 1.5), by + (w < 120 ? 0.5 : 2));
+    ctx.restore();
+    return;
+  }
+
+  if (mode === 'torn_mono_strip') {
+    const src = workCtx.getImageData(0, 0, workW, workH).data;
+    const out = fxCtx.createImageData(workW, workH);
+    const od = out.data;
+    for (let i = 0; i < src.length; i += 4) {
+      const gray = 0.299 * src[i] + 0.587 * src[i + 1] + 0.114 * src[i + 2];
+      const contrasted = clampByte((gray - 128) * 1.08 + 128);
+      od[i] = contrasted;
+      od[i + 1] = contrasted;
+      od[i + 2] = contrasted;
+      od[i + 3] = 255;
+    }
+    fxCtx.putImageData(out, 0, 0);
+
+    const bandX = w * 0.11;
+    const bandW = w * 0.78;
+    const bandH = Math.max(w < 120 ? 18 : 80, h * 0.26);
+    const bandY = h * 0.34;
+
+    ctx.save();
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, w, h);
+
+    const step = Math.max(4, Math.round(bandW / 44));
+    ctx.beginPath();
+    for (let x = 0; x <= bandW; x += step) {
+      const jitterTop = (Math.sin(x * 0.13) * 5 + Math.cos(x * 0.37) * 3) * (w < 120 ? 0.35 : 1);
+      const py = bandY + jitterTop;
+      if (x === 0) ctx.moveTo(bandX + x, py);
+      else ctx.lineTo(bandX + x, py);
+    }
+    for (let x = bandW; x >= 0; x -= step) {
+      const jitterBot = (Math.cos(x * 0.17) * 5 + Math.sin(x * 0.41) * 3) * (w < 120 ? 0.35 : 1);
+      ctx.lineTo(bandX + x, bandY + bandH + jitterBot);
+    }
+    ctx.closePath();
+
+    ctx.save();
+    ctx.clip();
+    ctx.drawImage(fxCanvas, bandX, bandY, bandW, bandH);
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.14)';
+    const scanStep = w < 120 ? 2 : 3;
+    for (let y = bandY; y < bandY + bandH; y += scanStep) {
+      ctx.fillRect(bandX, y, bandW, 1);
+    }
+    const labelSize = scaledPx(bandW, 0.055, 14);
+    ctx.font = `600 ${labelSize}px "Trebuchet MS", sans-serif`;
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('FIND FACE', bandX + bandW * 0.5, bandY + bandH * 0.62);
+    ctx.restore();
+
+    const emojiSize = scaledPx(w, 0.048, 16);
+    ctx.font = `${emojiSize}px "Apple Color Emoji", "Segoe UI Emoji", sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'bottom';
+    ctx.fillText('👀💔🌙🖤💫✨', w * 0.5, bandY - (w < 120 ? 3 : 12));
+
+    const capSize = scaledPx(w, 0.036, 13);
+    ctx.font = `italic 500 ${capSize}px Georgia, "Times New Roman", serif`;
+    ctx.fillStyle = '#181818';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    ctx.fillText("Your eyes look fine, but they're not 👀💔", w * 0.5, bandY + bandH + (w < 120 ? 4 : 16));
+    ctx.restore();
+    return;
+  }
+
+  if (mode === 'lockscreen_overlay') {
+    const nowDate = new Date();
+    const timeStr = nowDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+    const dateStr = nowDate.toLocaleDateString([], { weekday: 'long', month: 'long', day: '2-digit' });
+
+    ctx.save();
+    ctx.drawImage(workCanvas, 0, 0, w, h);
+
+    const topGrad = ctx.createLinearGradient(0, 0, 0, h * 0.45);
+    topGrad.addColorStop(0, 'rgba(0, 0, 0, 0.36)');
+    topGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = topGrad;
+    ctx.fillRect(0, 0, w, h * 0.45);
+
+    const cx = w * 0.5;
+    const lockY = h * 0.165;
+    const lockR = w < 120 ? Math.max(2, Math.round(w * 0.018)) : Math.max(6, Math.round(w * 0.016));
+
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
+    ctx.lineWidth = Math.max(1, w * 0.004);
+    ctx.beginPath();
+    ctx.arc(cx, lockY - lockR * 0.5, lockR * 0.65, Math.PI, 0);
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
+    ctx.fillRect(cx - lockR * 0.85, lockY - lockR * 0.45, lockR * 1.7, lockR * 1.35);
+
+    const timeSize = scaledPx(w, 0.165, 32);
+    ctx.font = `200 ${timeSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.94)';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(timeStr, cx, lockY + timeSize * 0.62);
+
+    const dateSize = scaledPx(w, 0.044, 14);
+    ctx.font = `400 ${dateSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.88)';
+    ctx.fillText(dateStr, cx, lockY + timeSize * 1.25);
+    ctx.restore();
+    return;
+  }
 
   if (mode === 'sketch') {
     const src = workCtx.getImageData(0, 0, workW, workH).data;
@@ -1018,11 +1413,35 @@ export function renderVisualModes(
           b = (b - 128) * 1.15 + 124 + grain * 18;
           break;
         }
-        case 'warm_analog':
-        case 'warmth': {
+        case 'warm_analog': {
           r = r * 1.14 + 10;
           g = g * 1.04 + 4;
           b = b * 0.84;
+          break;
+        }
+        case 'warmth':
+        case 'golden_warmth':
+        case 'vertical_name_script': {
+          r = (r * 1.12 + 8 - 128) * 1.08 + 128;
+          g = (g * 1.01 + 2 - 128) * 1.05 + 128;
+          b = (b * 0.78 - 6 - 128) * 1.05 + 128;
+          break;
+        }
+        case 'warm_matte_film': {
+          const lift = 18;
+          r = lift + r * 0.96 + 5;
+          g = lift + g * 0.92 + 2;
+          b = lift * 0.85 + b * 0.78 - 4;
+          break;
+        }
+        case 'neon_shift_stamp': {
+          const rn = r / 255;
+          const gn = g / 255;
+          const bn = b / 255;
+          const ln = 0.299 * rn + 0.587 * gn + 0.114 * bn;
+          r = (rn * 0.72 + (1 - gn) * 0.35 + (ln > 0.65 ? 0.12 : 0)) * 255;
+          g = (gn * 1.18 + (bn > rn ? 0.14 : 0)) * 255;
+          b = (bn * 0.85 + (rn > 0.55 ? 0.25 : 0)) * 255;
           break;
         }
         case 'film_grain': {
@@ -1265,6 +1684,60 @@ export function renderVisualModes(
     ctx.textAlign = 'center';
     ctx.fillText('PORTRAIT STUDY 35MM', w * 0.5, h * 0.9);
     ctx.textAlign = 'left';
+  } else if (mode === 'neon_shift_stamp') {
+    const nowDate = new Date();
+    const timeStr = nowDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const dateStr = nowDate
+      .toLocaleDateString('en-GB', { weekday: 'long', day: '2-digit', month: '2-digit', year: 'numeric' })
+      .toUpperCase();
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const timeSize = scaledPx(w, 0.082, 20);
+    const dateSize = scaledPx(w, 0.044, 14);
+    const topY = h * 0.21;
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
+    ctx.shadowBlur = w < 120 ? 3 : 8;
+    ctx.shadowOffsetY = w < 120 ? 1 : 2;
+    ctx.font = `600 ${timeSize}px Georgia, "Times New Roman", serif`;
+    ctx.fillStyle = '#e6a817';
+    ctx.fillText(timeStr, w * 0.5, topY);
+    ctx.shadowBlur = w < 120 ? 2 : 4;
+    ctx.font = `800 ${dateSize}px "Arial Black", Impact, sans-serif`;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(dateStr, w * 0.5, topY + timeSize * 0.92);
+    ctx.restore();
+  } else if (mode === 'vertical_name_script') {
+    const nowDate = new Date();
+    const tagText = 'NEHAN';
+    const dayText = nowDate.toLocaleDateString([], { weekday: 'long' });
+    const timeText = nowDate.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    ctx.save();
+    const baseX = w * 0.14;
+    const baseY = h * 0.78;
+    const tagSize = scaledPx(w, 0.036, 13);
+    ctx.font = `700 ${tagSize}px "Courier New", monospace`;
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    for (let c = 0; c < tagText.length; c++) {
+      ctx.fillText(tagText[c], baseX - tagSize * 0.9, baseY - (tagText.length - 1 - c) * (tagSize * 1.05));
+    }
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.8)';
+    ctx.lineWidth = Math.max(1, w * 0.004);
+    ctx.beginPath();
+    ctx.moveTo(baseX, baseY - tagText.length * tagSize * 1.05);
+    ctx.lineTo(baseX, baseY + tagSize * 0.8);
+    ctx.stroke();
+    const scriptSize = scaledPx(w, 0.068, 20);
+    ctx.textAlign = 'left';
+    ctx.font = `italic 600 ${scriptSize}px "Brush Script MT", "Segoe Script", cursive`;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(dayText, baseX + tagSize * 0.8, baseY - tagSize * 0.45);
+    const subSize = scaledPx(w, 0.036, 12);
+    ctx.font = `600 ${subSize}px "Trebuchet MS", sans-serif`;
+    ctx.fillText(timeText, baseX + tagSize * 1.3, baseY + scriptSize * 0.42);
+    ctx.restore();
   }
 }
 
@@ -1932,3 +2405,106 @@ export function renderAnalogViewfinderAndGuides(
 
   ctx.restore();
 }
+
+export interface CustomFilterRenderOptions {
+  date?: Date;
+  timeText?: string;
+  dateText?: string;
+  caption?: string;
+  tagText?: string;
+  dayText?: string;
+  topText?: string;
+  bottomText?: string;
+  topEmojis?: string;
+  centerLabel?: string;
+  captionText?: string;
+  labelText?: string;
+  amount?: number;
+  strength?: number;
+  steps?: number;
+  blurStrength?: number;
+  lift?: number;
+}
+
+function runSingleFilter(
+  modeKey: string,
+  ctx: CanvasRenderingContext2D,
+  srcCanvas: HTMLCanvasElement
+) {
+  const fxCanvas = document.createElement('canvas');
+  fxCanvas.width = srcCanvas.width;
+  fxCanvas.height = srcCanvas.height;
+  const effCanvas = document.createElement('canvas');
+  effCanvas.width = srcCanvas.width;
+  effCanvas.height = srcCanvas.height;
+  renderVisualModes(
+    ctx,
+    srcCanvas,
+    fxCanvas,
+    effCanvas,
+    ctx.canvas.width || srcCanvas.width,
+    ctx.canvas.height || srcCanvas.height,
+    modeKey,
+    performance.now(),
+    { x: 0.5, y: 0.5 }
+  );
+}
+
+export const applyDreamyPastelHaze = (ctx: CanvasRenderingContext2D, srcCanvas: HTMLCanvasElement) =>
+  runSingleFilter('dreamy_pastel_haze', ctx, srcCanvas);
+export const applyNeonShiftStamp = (ctx: CanvasRenderingContext2D, srcCanvas: HTMLCanvasElement) =>
+  runSingleFilter('neon_shift_stamp', ctx, srcCanvas);
+export const applyGoldenWarmth = (ctx: CanvasRenderingContext2D, srcCanvas: HTMLCanvasElement) =>
+  runSingleFilter('golden_warmth', ctx, srcCanvas);
+export const applyRoundedLifeAtCard = (ctx: CanvasRenderingContext2D, srcCanvas: HTMLCanvasElement) =>
+  runSingleFilter('rounded_life_at_card', ctx, srcCanvas);
+export const applyVerticalNameAndScript = (ctx: CanvasRenderingContext2D, srcCanvas: HTMLCanvasElement) =>
+  runSingleFilter('vertical_name_script', ctx, srcCanvas);
+export const applyGrungeFrameStamp = (ctx: CanvasRenderingContext2D, srcCanvas: HTMLCanvasElement) =>
+  runSingleFilter('grunge_frame_stamp', ctx, srcCanvas);
+export const applyRadialZoomBlur = (ctx: CanvasRenderingContext2D, srcCanvas: HTMLCanvasElement) =>
+  runSingleFilter('radial_zoom_blur', ctx, srcCanvas);
+export const applyRoundedPortraitTime = (ctx: CanvasRenderingContext2D, srcCanvas: HTMLCanvasElement) =>
+  runSingleFilter('rounded_portrait_time', ctx, srcCanvas);
+export const applyRadialVignetteBlur = (ctx: CanvasRenderingContext2D, srcCanvas: HTMLCanvasElement) =>
+  runSingleFilter('radial_vignette_blur', ctx, srcCanvas);
+export const applyTornMonoStrip = (ctx: CanvasRenderingContext2D, srcCanvas: HTMLCanvasElement) =>
+  runSingleFilter('torn_mono_strip', ctx, srcCanvas);
+export const applyLockscreenOverlay = (ctx: CanvasRenderingContext2D, srcCanvas: HTMLCanvasElement) =>
+  runSingleFilter('lockscreen_overlay', ctx, srcCanvas);
+export const applyWarmMatteFilm = (ctx: CanvasRenderingContext2D, srcCanvas: HTMLCanvasElement) =>
+  runSingleFilter('warm_matte_film', ctx, srcCanvas);
+export const applySoftGrainTimeFeel = (ctx: CanvasRenderingContext2D, srcCanvas: HTMLCanvasElement) =>
+  runSingleFilter('soft_grain_time_feel', ctx, srcCanvas);
+
+export const FILTERS = {
+  dreamy_pastel_haze: applyDreamyPastelHaze,
+  neon_shift_stamp: applyNeonShiftStamp,
+  golden_warmth: applyGoldenWarmth,
+  rounded_life_at_card: applyRoundedLifeAtCard,
+  vertical_name_script: applyVerticalNameAndScript,
+  grunge_frame_stamp: applyGrungeFrameStamp,
+  radial_zoom_blur: applyRadialZoomBlur,
+  rounded_portrait_time: applyRoundedPortraitTime,
+  radial_vignette_blur: applyRadialVignetteBlur,
+  torn_mono_strip: applyTornMonoStrip,
+  lockscreen_overlay: applyLockscreenOverlay,
+  warm_matte_film: applyWarmMatteFilm,
+  soft_grain_time_feel: applySoftGrainTimeFeel,
+} as const;
+
+export function renderFilter(
+  filterKey: keyof typeof FILTERS | string,
+  outCanvas: HTMLCanvasElement,
+  srcCanvas: HTMLCanvasElement
+) {
+  const ctx = outCanvas.getContext('2d');
+  if (!ctx) return;
+  const fn = FILTERS[filterKey as keyof typeof FILTERS];
+  if (!fn) {
+    ctx.drawImage(srcCanvas, 0, 0, outCanvas.width, outCanvas.height);
+    return;
+  }
+  fn(ctx, srcCanvas);
+}
+

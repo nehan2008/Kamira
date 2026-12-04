@@ -67,6 +67,8 @@ export const FILTER_CATALOG: FilterDefinition[] = [
   { id: 'disposable96', label: "Disposable '96", category: 'film', tags: ['film', 'retro', 'vintage'], code: 'D96' },
   { id: 'warm_analog', label: 'Warm Analog', category: 'warm', tags: ['film', 'warm', 'vintage'], code: 'WA' },
   { id: 'vintage', label: 'Vintage Stock', category: 'vintage', tags: ['vintage', 'film', 'retro'], code: 'VNT' },
+  { id: 'warm_matte_film', label: 'Warm Matte Film', category: 'film', tags: ['film', 'warm', 'vintage'], code: 'WMF' },
+  { id: 'soft_grain_time_feel', label: 'Soft Grain Feel', category: 'film', tags: ['film', 'vintage', 'retro'], code: 'SGF' },
   { id: 'lomo', label: 'Lomo LC-A', category: 'film', tags: ['film', 'retro', 'vintage'], code: 'LMO' },
   { id: 'disposable_cam', label: 'Disposable Flash', category: 'film', tags: ['film', 'retro'], code: 'FLS' },
   { id: 'film_x', label: 'Film X', category: 'film', tags: ['film', 'kodak'], code: 'FLX' },
@@ -83,6 +85,8 @@ export const FILTER_CATALOG: FilterDefinition[] = [
   { id: 'crt_cam', label: 'CRT Tube', category: 'vintage', tags: ['vintage', 'vhs', 'retro', 'cool'], code: 'CRT' },
   { id: 'blueprint82', label: "Blueprint '82", category: 'cool', tags: ['cool', 'vintage', 'artistic'], code: 'BLU' },
   { id: 'cyberpunk', label: 'Neon Shift', category: 'cool', tags: ['cool', 'artistic'], code: 'CYB' },
+  { id: 'neon_shift_stamp', label: 'Neon Timestamp', category: 'retro', tags: ['retro', 'cool', 'artistic'], code: 'NST' },
+  { id: 'lockscreen_overlay', label: 'Lockscreen Time', category: 'retro', tags: ['retro', 'cool', 'artistic'], code: 'LOCK' },
   { id: 'thermal', label: 'Thermal IR', category: 'artistic', tags: ['artistic', 'vintage'], code: 'IR' },
 
   // Cinematic & Tone
@@ -90,6 +94,7 @@ export const FILTER_CATALOG: FilterDefinition[] = [
   { id: 'cool_slate', label: 'Cool Slate', category: 'cool', tags: ['cool', 'cinematic'], code: 'SLT' },
   { id: 'noir', label: 'Silver Noir', category: 'bw', tags: ['bw', 'cinematic', 'vintage'], code: 'NOR' },
   { id: 'locked_noir', label: 'LOCKED. Noir', category: 'bw', tags: ['bw', 'cinematic'], code: 'LCK' },
+  { id: 'torn_mono_strip', label: 'Torn Mono Strip', category: 'bw', tags: ['bw', 'artistic', 'retro'], code: 'TMS' },
   { id: 'black_and_white', label: 'Classic B&W', category: 'bw', tags: ['bw', 'cinematic'], code: 'B&W' },
   { id: 'drama', label: 'Drama Contrast', category: 'cinematic', tags: ['cinematic'], code: 'DRM' },
   { id: 'clean_bright', label: 'Clean & Bright', category: 'cinematic', tags: ['cinematic', 'cool'], code: 'CLN' },
@@ -100,6 +105,8 @@ export const FILTER_CATALOG: FilterDefinition[] = [
   { id: 'tonal_contrast', label: 'Tonal Punch', category: 'cinematic', tags: ['cinematic'], code: 'TON' },
   { id: 'halation', label: 'Cine Halation', category: 'cinematic', tags: ['cinematic', 'film', 'warm'], code: 'HAL' },
   { id: 'vignette', label: 'Optical Vignette', category: 'cinematic', tags: ['cinematic', 'vintage'], code: 'VIG' },
+  { id: 'radial_zoom_blur', label: 'Radial Zoom Blur', category: 'cinematic', tags: ['cinematic', 'artistic', 'retro'], code: 'RZB' },
+  { id: 'radial_vignette_blur', label: 'Vignette Zoom', category: 'cinematic', tags: ['cinematic', 'vintage', 'artistic'], code: 'RVB' },
   { id: 'life_cinematic', label: 'Life in Cinematic', category: 'cinematic', tags: ['cinematic', 'retro'], code: 'LIF' },
   { id: 'life_now', label: 'Life Timestamp', category: 'cinematic', tags: ['cinematic', 'retro'], code: 'NOW' },
 
@@ -116,6 +123,11 @@ export const FILTER_CATALOG: FilterDefinition[] = [
   { id: 'dither_noir', label: 'Dither Noir', category: 'bw', tags: ['bw', 'retro', 'artistic'], code: 'DTH' },
 
   // Artistic
+  { id: 'dreamy_pastel_haze', label: 'Dreamy Pastel Haze', category: 'artistic', tags: ['artistic', 'warm', 'retro'], code: 'DPH' },
+  { id: 'rounded_life_at_card', label: 'Life At Card', category: 'retro', tags: ['retro', 'vintage', 'artistic'], code: 'LFA' },
+  { id: 'vertical_name_script', label: 'Script Side Tag', category: 'warm', tags: ['warm', 'retro', 'artistic'], code: 'VNS' },
+  { id: 'grunge_frame_stamp', label: 'Grunge Border', category: 'vintage', tags: ['vintage', 'retro', 'artistic'], code: 'GRF' },
+  { id: 'rounded_portrait_time', label: 'Rounded Frame', category: 'warm', tags: ['warm', 'retro', 'polaroid'], code: 'RPT' },
   { id: 'sketch', label: 'Artbook Sketch', category: 'artistic', tags: ['artistic', 'bw'], code: 'SKT' },
   { id: 'chalkboard', label: 'Chalkboard', category: 'artistic', tags: ['artistic', 'cool'], code: 'CHK' },
   { id: 'claymation', label: "Claymation '93", category: 'artistic', tags: ['artistic', 'retro', 'warm'], code: 'CLY' },

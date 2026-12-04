@@ -90,11 +90,13 @@ export default function App() {
   const [captures, setCaptures] = useState<CaptureItem[]>([]);
   const [toastMsg, setToastMsg] = useState<string>('');
   const [flashActive, setFlashActive] = useState<boolean>(false);
+  const [retinaFlashActive, setRetinaFlashActive] = useState<boolean>(false);
   const [countdownVal, setCountdownVal] = useState<number | null>(null);
   const [dragOver, setDragOver] = useState<boolean>(false);
   const [leActive, setLeActive] = useState<boolean>(false);
   const [leProgress, setLeProgress] = useState<{ pct: number; label: string }>({ pct: 0, label: '0.0s' });
   const [hwZoomSupported, setHwZoomSupported] = useState<boolean>(false);
+  const [hwTorchSupported, setHwTorchSupported] = useState<boolean>(false);
 
   // Refs for DOM & offscreen rendering buffers
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -116,12 +118,14 @@ export default function App() {
   const countdownTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const focusHudTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const capturingFlashRef = useRef<boolean>(false);
 
   // Mutable 60fps engine state mirror
   const engineRef = useRef({
     inputType: 'demo' as 'demo' | 'image' | 'webcam',
     facingMode: 'user' as 'user' | 'environment',
     hardwareZoom: { supported: false, min: 1, max: 1, step: 0.1 },
+    hardwareTorch: { supported: false },
     mode: 'super8',
     style: 'standard',
     light: createDefaultLightState(),
@@ -351,8 +355,24 @@ export default function App() {
     syncCanvasDimensions();
   }, [pro.aspectRatio, mode, isLiveCam, activeDrawer, filterCarouselOpen, syncCanvasDimensions]);
 
+  const setTrackTorch = useCallback(async (enabled: boolean): Promise<boolean> => {
+    const stream = webcamStreamRef.current;
+    if (!stream) return false;
+    const track = stream.getVideoTracks()[0];
+    if (!track?.applyConstraints) return false;
+    try {
+      await track.applyConstraints({
+        advanced: [{ torch: enabled } as MediaTrackConstraintSet & { torch?: boolean }],
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }, []);
+
   const stopLiveWebcam = useCallback((silent = false) => {
     if (webcamStreamRef.current) {
+      void setTrackTorch(false);
       webcamStreamRef.current.getTracks().forEach((t) => t.stop());
       webcamStreamRef.current = null;
     }
@@ -360,14 +380,16 @@ export default function App() {
       webcamVideoRef.current.srcObject = null;
     }
     engineRef.current.hardwareZoom = { supported: false, min: 1, max: 1, step: 0.1 };
+    engineRef.current.hardwareTorch = { supported: false };
     setHwZoomSupported(false);
+    setHwTorchSupported(false);
     if (engineRef.current.inputType === 'webcam') {
       engineRef.current.inputType = 'image';
       setIsLiveCam(false);
       syncCanvasDimensions();
       if (!silent) showToast('Live Cam stopped');
     }
-  }, [showToast, syncCanvasDimensions]);
+  }, [setTrackTorch, showToast, syncCanvasDimensions]);
 
   const startLiveWebcam = useCallback(
     async (overrideFacing?: 'user' | 'environment') => {
@@ -390,7 +412,10 @@ export default function App() {
         }
         const track = stream.getVideoTracks()[0];
         if (track?.getCapabilities) {
-          const caps = track.getCapabilities() as MediaTrackCapabilities & { zoom?: { min: number; max: number; step: number } };
+          const caps = track.getCapabilities() as MediaTrackCapabilities & {
+            zoom?: { min: number; max: number; step: number };
+            torch?: boolean;
+          };
           if (caps.zoom && caps.zoom.max > caps.zoom.min) {
             engineRef.current.hardwareZoom = {
               supported: true,
@@ -399,6 +424,10 @@ export default function App() {
               step: caps.zoom.step || 0.1,
             };
             setHwZoomSupported(true);
+          }
+          if (caps.torch) {
+            engineRef.current.hardwareTorch = { supported: true };
+            setHwTorchSupported(true);
           }
         }
         engineRef.current.inputType = 'webcam';
@@ -440,40 +469,48 @@ export default function App() {
     }
   }, []);
 
-  const renderCleanExportFrame = useCallback((targetCanvas: HTMLCanvasElement, flashFill = false) => {
-    const out = outCanvasRef.current;
-    const work = workCanvasRef.current;
-    const fxC = fxCanvasRef.current;
-    const effC = effCanvasRef.current;
-    if (!out || !work || !fxC || !effC) return;
+  const renderCleanExportFrame = useCallback(
+    (targetCanvas: HTMLCanvasElement, flashFill = false, warmToneFlash = false) => {
+      const out = outCanvasRef.current;
+      const work = workCanvasRef.current;
+      const fxC = fxCanvasRef.current;
+      const effC = effCanvasRef.current;
+      if (!out || !work || !fxC || !effC) return;
 
-    const w = out.width;
-    const h = out.height;
-    targetCanvas.width = w;
-    targetCanvas.height = h;
-    const ctx = targetCanvas.getContext('2d', { alpha: false });
-    if (!ctx) return;
+      const w = out.width;
+      const h = out.height;
+      targetCanvas.width = w;
+      targetCanvas.height = h;
+      const ctx = targetCanvas.getContext('2d', { alpha: false });
+      if (!ctx) return;
 
-    const eng = engineRef.current;
-    const now = performance.now();
-    if (['mono', 'phosphor', 'amber', 'invert', 'braille'].includes(eng.mode)) {
-      renderAsciiAndBrailleModes(ctx, work, w, h, eng.mode, eng.studio.density, eng.studio.contrast, eng.studio.noiseGate);
-    } else {
-      renderVisualModes(ctx, work, fxC, effC, w, h, eng.mode, now, eng.pro.focusPoint);
-    }
-    if (flashFill) {
-      ctx.save();
-      ctx.globalCompositeOperation = 'screen';
-      const grad = ctx.createRadialGradient(w * 0.5, h * 0.45, w * 0.05, w * 0.5, h * 0.45, Math.max(w, h) * 0.72);
-      grad.addColorStop(0, 'rgba(255, 250, 240, 0.24)');
-      grad.addColorStop(1, 'rgba(255, 250, 240, 0.04)');
-      ctx.fillStyle = grad;
-      ctx.fillRect(0, 0, w, h);
-      ctx.restore();
-    }
-    applyPostOverlaysAndCinemaFx(ctx, targetCanvas, w, h, now, eng.fx, eng.pro);
-    renderAnalogViewfinderAndGuides(ctx, w, h, now, eng.pro, eng.light.exposure, eng.avgSceneLum, false, true);
-  }, []);
+      const eng = engineRef.current;
+      const now = performance.now();
+      if (['mono', 'phosphor', 'amber', 'invert', 'braille'].includes(eng.mode)) {
+        renderAsciiAndBrailleModes(ctx, work, w, h, eng.mode, eng.studio.density, eng.studio.contrast, eng.studio.noiseGate);
+      } else {
+        renderVisualModes(ctx, work, fxC, effC, w, h, eng.mode, now, eng.pro.focusPoint);
+      }
+      if (flashFill) {
+        ctx.save();
+        ctx.globalCompositeOperation = 'screen';
+        const grad = ctx.createRadialGradient(w * 0.5, h * 0.45, w * 0.05, w * 0.5, h * 0.45, Math.max(w, h) * 0.72);
+        if (warmToneFlash) {
+          grad.addColorStop(0, 'rgba(255, 242, 214, 0.28)');
+          grad.addColorStop(1, 'rgba(255, 228, 186, 0.07)');
+        } else {
+          grad.addColorStop(0, 'rgba(255, 250, 240, 0.24)');
+          grad.addColorStop(1, 'rgba(255, 250, 240, 0.04)');
+        }
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, w, h);
+        ctx.restore();
+      }
+      applyPostOverlaysAndCinemaFx(ctx, targetCanvas, w, h, now, eng.fx, eng.pro);
+      renderAnalogViewfinderAndGuides(ctx, w, h, now, eng.pro, eng.light.exposure, eng.avgSceneLum, false, true);
+    },
+    []
+  );
 
   const downloadAsset = useCallback(
     async (canvasOrUrl: HTMLCanvasElement | string, filename: string) => {
@@ -502,49 +539,100 @@ export default function App() {
     [showToast]
   );
 
+  const captureSnapshotNow = useCallback(
+    (flashFill: boolean, warmToneFlash: boolean, toastText: string) => {
+      const capCanvas = captureCanvasRef.current;
+      const srcCanvas = srcCanvasRef.current;
+      if (!capCanvas || !srcCanvas) return;
+
+      const eng = engineRef.current;
+      playBeep(1120, 0.06, 0.07);
+
+      renderCleanExportFrame(capCanvas, flashFill, warmToneFlash);
+      const stillDataUrl = capCanvas.toDataURL('image/png');
+      const isMotionCapture = eng.dialMode === 'motion_photo' || eng.pro.motionPhoto;
+      const preFrames = isMotionCapture ? [...eng.motionRing].slice(-10) : [];
+      const frames = preFrames.length > 0 ? [...preFrames, stillDataUrl] : [stillDataUrl];
+      const filmCode = FILTER_CATALOG.find((f) => f.id === eng.mode)?.code || eng.mode.toUpperCase();
+      const captureId = Date.now();
+
+      const item: CaptureItem = {
+        id: captureId,
+        timestamp: new Date().toLocaleTimeString(),
+        kind: 'photo',
+        primaryUrl: stillDataUrl,
+        frames,
+        isMotion: isMotionCapture || frames.length > 1,
+        filmCode,
+      };
+      setCaptures((prev) => [item, ...prev].slice(0, 20));
+
+      if (isMotionCapture) {
+        eng.postBurst = { captureId, remaining: 6, lastTick: performance.now() };
+      }
+
+      showToast(isMotionCapture ? 'Motion Photo captured' : toastText);
+    },
+    [playBeep, renderCleanExportFrame, showToast]
+  );
+
   const executeImmediateShutterCapture = useCallback(() => {
     const capCanvas = captureCanvasRef.current;
     const srcCanvas = srcCanvasRef.current;
     if (!capCanvas || !srcCanvas) return;
+    if (capturingFlashRef.current) return;
 
     const eng = engineRef.current;
     const useFlash = eng.flashMode === 'on' || (eng.flashMode === 'auto' && eng.avgSceneLum < 92);
 
-    setFlashActive(true);
-    setTimeout(() => setFlashActive(false), useFlash ? 220 : 140);
-    playBeep(1120, 0.06, 0.07);
-
-    renderCleanExportFrame(capCanvas, useFlash);
-    const stillDataUrl = capCanvas.toDataURL('image/png');
-    const isMotionCapture = eng.dialMode === 'motion_photo' || eng.pro.motionPhoto;
-    const preFrames = isMotionCapture ? [...eng.motionRing].slice(-10) : [];
-    const frames = preFrames.length > 0 ? [...preFrames, stillDataUrl] : [stillDataUrl];
-    const filmCode = FILTER_CATALOG.find((f) => f.id === eng.mode)?.code || eng.mode.toUpperCase();
-    const captureId = Date.now();
-
-    const item: CaptureItem = {
-      id: captureId,
-      timestamp: new Date().toLocaleTimeString(),
-      kind: 'photo',
-      primaryUrl: stillDataUrl,
-      frames,
-      isMotion: isMotionCapture || frames.length > 1,
-      filmCode,
-    };
-    setCaptures((prev) => [item, ...prev].slice(0, 20));
-
-    if (isMotionCapture) {
-      eng.postBurst = { captureId, remaining: 6, lastTick: performance.now() };
+    if (!useFlash) {
+      setFlashActive(true);
+      setTimeout(() => setFlashActive(false), 120);
+      captureSnapshotNow(false, false, 'Photo captured');
+      return;
     }
 
-    showToast(
-      isMotionCapture
-        ? 'Motion Photo captured'
-        : useFlash
-        ? 'Flash frame captured'
-        : 'Photo captured'
-    );
-  }, [playBeep, renderCleanExportFrame, showToast]);
+    capturingFlashRef.current = true;
+    const isFrontFacing = eng.facingMode === 'user';
+
+    if (isFrontFacing) {
+      // Front-facing mobile/desktop Retina Flash: full-screen warm-toned white glow illuminating the face before capture
+      setRetinaFlashActive(true);
+      const preDelayMs = eng.inputType === 'webcam' ? 280 : 120;
+      setTimeout(() => {
+        captureSnapshotNow(true, true, 'Warm Flash captured');
+        setTimeout(() => {
+          setRetinaFlashActive(false);
+          capturingFlashRef.current = false;
+        }, 180);
+      }, preDelayMs);
+      return;
+    }
+
+    // Rear camera: trigger physical hardware torch when available, with visual screen flash fallback
+    void (async () => {
+      const torchLit =
+        eng.inputType === 'webcam' && (eng.hardwareTorch.supported || hwTorchSupported)
+          ? await setTrackTorch(true)
+          : eng.inputType === 'webcam'
+          ? await setTrackTorch(true)
+          : false;
+
+      if (!torchLit) {
+        setFlashActive(true);
+      }
+
+      const preDelayMs = torchLit ? 260 : 100;
+      setTimeout(() => {
+        captureSnapshotNow(!torchLit, false, 'Flash frame captured');
+        setTimeout(() => {
+          if (torchLit) void setTrackTorch(false);
+          setFlashActive(false);
+          capturingFlashRef.current = false;
+        }, 150);
+      }, preDelayMs);
+    })();
+  }, [captureSnapshotNow, hwTorchSupported, setTrackTorch]);
 
   const stopVideoRecording = useCallback(() => {
     if (recTimerRef.current) {
@@ -555,8 +643,10 @@ export default function App() {
     if (mr && mr.state !== 'inactive') {
       mr.stop();
     }
+    void setTrackTorch(false);
+    setRetinaFlashActive(false);
     setIsRecording(false);
-  }, []);
+  }, [setTrackTorch]);
 
   const startVideoRecording = useCallback(() => {
     const out = outCanvasRef.current;
@@ -593,6 +683,9 @@ export default function App() {
       mediaRecorderRef.current = recorder;
       setIsRecording(true);
       setRecordingSeconds(0);
+      if (engineRef.current.flashMode === 'on' && engineRef.current.inputType === 'webcam' && engineRef.current.facingMode === 'environment') {
+        void setTrackTorch(true);
+      }
       recTimerRef.current = setInterval(() => {
         setRecordingSeconds((s) => s + 1);
       }, 1000);
@@ -601,7 +694,7 @@ export default function App() {
     } catch {
       showToast('Could not start video recording');
     }
-  }, [playBeep, showToast]);
+  }, [playBeep, setTrackTorch, showToast]);
 
   const startLongExposure = useCallback(() => {
     const comp = engineRef.current.computational;
@@ -1425,9 +1518,21 @@ export default function App() {
 
         {/* Shutter Flash */}
         <div
-          className={`absolute inset-0 bg-white pointer-events-none z-40 transition-opacity duration-200 ${
-            flashActive ? 'opacity-85' : 'opacity-0'
+          className={`fixed inset-0 bg-white pointer-events-none z-[70] transition-opacity duration-150 ${
+            flashActive ? 'opacity-90' : 'opacity-0'
           }`}
+          aria-hidden="true"
+        />
+
+        {/* Front-Facing Warm-Toned Retina Screen Flash */}
+        <div
+          className={`fixed inset-0 pointer-events-none z-[70] transition-opacity duration-150 ${
+            retinaFlashActive ? 'opacity-100' : 'opacity-0'
+          }`}
+          style={{
+            background: 'radial-gradient(circle at center, #fffaf0 0%, #fff2dc 55%, #ffe6c2 100%)',
+          }}
+          aria-hidden="true"
         />
 
         {/* Minimal Transient Toast */}

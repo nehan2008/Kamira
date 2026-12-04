@@ -1,0 +1,6 @@
+{
+  "name": "ASCII.CAM Vintage Film Lab",
+  "description": "Vintage analog camera workstation with live SLR and Super 8 viewfinders, real-time Retro-Shift film stock modulation, 45+ retro and ASCII filters, video reel recording, and Gemini Film Lab.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

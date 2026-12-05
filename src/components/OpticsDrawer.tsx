@@ -20,7 +20,7 @@ interface OpticsDrawerProps {
   onResetPro: () => void;
   onUpdatePro: (updater: (prev: ProState) => ProState) => void;
   onChangeExposure: (ev: number) => void;
-  onChangeIso: (iso: 100 | 400 | 800 | 3200) => void;
+  onChangeIso: (iso: number) => void;
   onSetZoom: (z: number) => void;
   onStartLongExp: () => void;
   onClearLightTrails: () => void;
@@ -205,15 +205,23 @@ export const OpticsDrawer: React.FC<OpticsDrawerProps> = ({
             </div>
 
             <div className="pt-3 border-t border-white/8 flex flex-col gap-2">
-              <span className="text-[11px] font-medium text-zinc-400 uppercase tracking-wider">ISO Speed</span>
-              <div className="grid grid-cols-4 gap-1.5">
-                {([100, 400, 800, 3200] as const).map((iso) => (
+              <Slider
+                label="ISO Speed"
+                display={`ISO ${Math.round(pro.isoGrain)}`}
+                min={100}
+                max={3200}
+                step={25}
+                value={pro.isoGrain}
+                onChange={onChangeIso}
+              />
+              <div className="grid grid-cols-6 gap-1">
+                {[100, 200, 400, 800, 1600, 3200].map((iso) => (
                   <button
                     key={iso}
                     type="button"
                     onClick={() => onChangeIso(iso)}
-                    className={`h-8 rounded-md text-xs font-mono font-medium cursor-pointer ${
-                      pro.isoGrain === iso ? 'bg-[#facc15]/15 text-[#facc15]' : 'bg-white/5 text-zinc-300 hover:bg-white/10'
+                    className={`h-7 rounded-md text-[11px] font-mono font-medium cursor-pointer ${
+                      Math.abs(pro.isoGrain - iso) < 15 ? 'bg-[#facc15]/15 text-[#facc15]' : 'bg-white/5 text-zinc-300 hover:bg-white/10'
                     }`}
                   >
                     {iso}

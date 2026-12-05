@@ -24,7 +24,7 @@ interface DarkroomDrawerProps {
   mode: string;
   styleId: string;
   wbPreset: string;
-  isoGrain: 100 | 400 | 800 | 3200;
+  isoGrain: number;
   retroShift: RetroShiftProfile;
   retroShiftIntensity: number;
   light: LightState;
@@ -52,7 +52,7 @@ interface DarkroomDrawerProps {
   onStepMode: (delta: number) => void;
   onSelectStyle: (styleId: string) => void;
   onSelectWb: (wbId: string) => void;
-  onChangeIso: (iso: 100 | 400 | 800 | 3200) => void;
+  onChangeIso: (iso: number) => void;
   onChangeRetroShift: (profile: RetroShiftProfile) => void;
   onChangeRetroShiftIntensity: (val: number) => void;
   onUpdateLight: (patch: Partial<LightState>) => void;
@@ -205,7 +205,7 @@ export const DarkroomDrawer: React.FC<DarkroomDrawerProps> = ({
                 {/* Film Stock Category Filter */}
                 <div className="flex flex-col gap-2">
                   <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-medium text-zinc-400 uppercase tracking-wider">Film &amp; Presets</span>
+                    <span className="text-[11px] font-medium text-zinc-400 uppercase tracking-wider">Film &amp; Filters</span>
                     <div className="flex items-center gap-1">
                       <button
                         type="button"
@@ -404,17 +404,25 @@ export const DarkroomDrawer: React.FC<DarkroomDrawerProps> = ({
 
         {tab === 'fx' && (
           <div className="flex flex-col gap-3">
-            {/* Quick ISO Film Grain Presets */}
+            {/* Smooth ISO Sensitivity Grain */}
             <div className="flex flex-col gap-2">
-              <span className="text-[11px] font-medium text-zinc-400 uppercase tracking-wider">ISO Sensitivity Grain</span>
-              <div className="grid grid-cols-4 gap-1.5">
-                {([100, 400, 800, 3200] as const).map((iso) => (
+              <SliderRow
+                label="ISO Sensitivity Grain"
+                display={`ISO ${Math.round(isoGrain)}`}
+                min={100}
+                max={3200}
+                step={25}
+                value={isoGrain}
+                onChange={onChangeIso}
+              />
+              <div className="grid grid-cols-6 gap-1">
+                {[100, 200, 400, 800, 1600, 3200].map((iso) => (
                   <button
                     key={iso}
                     type="button"
                     onClick={() => onChangeIso(iso)}
-                    className={`h-8 rounded-md text-xs font-mono font-medium cursor-pointer ${
-                      isoGrain === iso ? 'bg-[#facc15]/15 text-[#facc15]' : 'bg-white/5 text-zinc-300 hover:bg-white/10'
+                    className={`h-7 rounded-md text-[11px] font-mono font-medium cursor-pointer ${
+                      Math.abs(isoGrain - iso) < 15 ? 'bg-[#facc15]/15 text-[#facc15]' : 'bg-white/5 text-zinc-300 hover:bg-white/10'
                     }`}
                   >
                     {iso}

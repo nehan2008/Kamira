@@ -6,8 +6,12 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ASPECT_RATIOS,
+  CAMERA_PRESETS,
+  CameraPresetCategory,
+  CameraPresetDefinition,
   CaptureItem,
   ColorState,
+  computeGrainFromIso,
   createDefaultColorState,
   createDefaultDetailState,
   createDefaultFxState,
@@ -39,10 +43,12 @@ import { CameraTopBar, FlashMode } from './components/CameraTopBar';
 import { BottomShutterBar, CameraDialMode } from './components/BottomShutterBar';
 import { DarkroomDrawer, DarkroomTab } from './components/DarkroomDrawer';
 import { OpticsDrawer } from './components/OpticsDrawer';
+import { PresetsDrawer } from './components/PresetsDrawer';
 import { FilterCarousel } from './components/FilterCarousel';
 import { GalleryModal } from './components/GalleryModal';
 
 const STORAGE_KEY = 'ascii_cam_vintage_v5';
+const CUSTOM_PRESETS_KEY = 'ascii_cam_custom_presets_v1';
 const MATRIX_CHARS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ#$%*+=-';
 
 export default function App() {
@@ -81,7 +87,20 @@ export default function App() {
     matrixMode: 'auto' as 'auto' | 'on' | 'off',
   });
 
-  const [activeDrawer, setActiveDrawer] = useState<'none' | 'darkroom' | 'optics'>('none');
+  const [activeDrawer, setActiveDrawer] = useState<'none' | 'darkroom' | 'optics' | 'presets'>('none');
+  const [activePresetId, setActivePresetId] = useState<string | null>(null);
+  const [customPresets, setCustomPresets] = useState<CameraPresetDefinition[]>(() => {
+    try {
+      const raw = localStorage.getItem(CUSTOM_PRESETS_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return [];
+  });
   const [filterCarouselOpen, setFilterCarouselOpen] = useState<boolean>(false);
   const [darkroomTab, setDarkroomTab] = useState<DarkroomTab>('filters');
   const [darkroomTabNonce, setDarkroomTabNonce] = useState<number>(0);
@@ -110,6 +129,7 @@ export default function App() {
   const effCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const captureCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const thumbCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const workImgRef = useRef<ImageData | null>(null);
   const webcamVideoRef = useRef<HTMLVideoElement | null>(null);
   const webcamStreamRef = useRef<MediaStream | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
@@ -119,6 +139,7 @@ export default function App() {
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const focusHudTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const capturingFlashRef = useRef<boolean>(false);
+  const autoShutterDragFlashRef = useRef<boolean>(false);
 
   // Mutable 60fps engine state mirror
   const engineRef = useRef({
@@ -193,6 +214,10 @@ export default function App() {
       ltR: null,
       ltG: null,
       ltB: null,
+      sdR: null,
+      sdG: null,
+      sdB: null,
+      sdPrevLum: null,
     } as ComputationalBuffers,
     matrix: {
       activeType: 'idle' as 'idle' | 'cascade' | 'stream',
@@ -262,6 +287,14 @@ export default function App() {
       // ignore storage errors
     }
   }, [mode, styleId, wbPreset, pro.viewfinderStyle, pro.retroShift, pro.retroShiftIntensity, pro.isoGrain]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(CUSTOM_PRESETS_KEY, JSON.stringify(customPresets));
+    } catch {
+      // ignore storage errors
+    }
+  }, [customPresets]);
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -355,7 +388,7 @@ export default function App() {
     cssW = Math.max(80, Math.floor(cssW));
     cssH = Math.max(80, Math.floor(cssH));
 
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const dpr = Math.min(1.75, window.devicePixelRatio || 1);
     const bufW = Math.max(80, Math.round(cssW * dpr));
     const bufH = Math.max(80, Math.round(cssH * dpr));
 
@@ -524,12 +557,21 @@ export default function App() {
       if (flashFill) {
         ctx.save();
         ctx.globalCompositeOperation = 'screen';
-        const grad = ctx.createRadialGradient(w * 0.5, h * 0.45, w * 0.05, w * 0.5, h * 0.45, Math.max(w, h) * 0.72);
+        const fxCenter = eng.mode === 'shutter_drag' ? effFocus.x : 0.5;
+        const fyCenter = eng.mode === 'shutter_drag' ? effFocus.y : 0.45;
+        const grad = ctx.createRadialGradient(
+          w * fxCenter,
+          h * fyCenter,
+          w * 0.04,
+          w * fxCenter,
+          h * fyCenter,
+          Math.max(w, h) * (eng.mode === 'shutter_drag' ? 0.58 : 0.72)
+        );
         if (warmToneFlash) {
-          grad.addColorStop(0, 'rgba(255, 242, 214, 0.28)');
-          grad.addColorStop(1, 'rgba(255, 228, 186, 0.07)');
+          grad.addColorStop(0, 'rgba(255, 242, 214, 0.30)');
+          grad.addColorStop(1, 'rgba(255, 228, 186, 0.05)');
         } else {
-          grad.addColorStop(0, 'rgba(255, 250, 240, 0.24)');
+          grad.addColorStop(0, eng.mode === 'shutter_drag' ? 'rgba(255, 250, 242, 0.34)' : 'rgba(255, 250, 240, 0.24)');
           grad.addColorStop(1, 'rgba(255, 250, 240, 0.04)');
         }
         ctx.fillStyle = grad;
@@ -613,56 +655,62 @@ export default function App() {
     if (capturingFlashRef.current) return;
 
     const eng = engineRef.current;
-    const useFlash = eng.flashMode === 'on' || (eng.flashMode === 'auto' && eng.avgSceneLum < 92);
+    const isShutterDrag = eng.mode === 'shutter_drag';
+    const useFlash = eng.flashMode === 'on' || (eng.flashMode === 'auto' && (eng.avgSceneLum < 92 || isShutterDrag));
 
     if (!useFlash) {
       setFlashActive(true);
-      setTimeout(() => setFlashActive(false), 120);
-      captureSnapshotNow(false, false, 'Photo captured');
+      setTimeout(() => setFlashActive(false), 95);
+      captureSnapshotNow(false, false, isShutterDrag ? 'Shutter Drag captured' : 'Photo captured');
       return;
     }
 
     capturingFlashRef.current = true;
     const isFrontFacing = eng.facingMode === 'user';
 
-    if (isFrontFacing) {
-      // Front-facing mobile/desktop Retina Flash: full-screen warm-toned white glow illuminating the face before capture
-      setRetinaFlashActive(true);
-      const preDelayMs = eng.inputType === 'webcam' ? 280 : 120;
-      setTimeout(() => {
-        captureSnapshotNow(true, true, 'Warm Flash captured');
+    const fireCaptureWithRearCurtain = () => {
+      if (isFrontFacing) {
+        // Front-facing mobile/desktop Retina Flash: white screen glow only occurs for front camera flash photos
+        setRetinaFlashActive(true);
+        const preDelayMs = eng.inputType === 'webcam' ? 280 : 120;
         setTimeout(() => {
-          setRetinaFlashActive(false);
-          capturingFlashRef.current = false;
-        }, 180);
-      }, preDelayMs);
-      return;
-    }
-
-    // Rear camera: trigger physical hardware torch when available, with visual screen flash fallback
-    void (async () => {
-      const torchLit =
-        eng.inputType === 'webcam' && (eng.hardwareTorch.supported || hwTorchSupported)
-          ? await setTrackTorch(true)
-          : eng.inputType === 'webcam'
-          ? await setTrackTorch(true)
-          : false;
-
-      if (!torchLit) {
-        setFlashActive(true);
+          captureSnapshotNow(true, true, isShutterDrag ? 'Shutter Drag captured' : 'Warm Flash captured');
+          setTimeout(() => {
+            setRetinaFlashActive(false);
+            capturingFlashRef.current = false;
+          }, 180);
+        }, preDelayMs);
+        return;
       }
 
-      const preDelayMs = torchLit ? 260 : 100;
-      setTimeout(() => {
-        captureSnapshotNow(!torchLit, false, 'Flash frame captured');
+      // Rear camera: trigger physical hardware torch when available, never flash white screen
+      void (async () => {
+        const torchLit = eng.inputType === 'webcam' ? await setTrackTorch(true) : false;
+
+        if (!torchLit) {
+          setFlashActive(true);
+        }
+
+        const preDelayMs = torchLit ? 260 : 95;
         setTimeout(() => {
-          if (torchLit) void setTrackTorch(false);
-          setFlashActive(false);
-          capturingFlashRef.current = false;
-        }, 150);
-      }, preDelayMs);
-    })();
-  }, [captureSnapshotNow, hwTorchSupported, setTrackTorch]);
+          captureSnapshotNow(!torchLit, false, isShutterDrag ? 'Shutter Drag captured' : 'Flash frame captured');
+          setTimeout(() => {
+            if (torchLit) void setTrackTorch(false);
+            setFlashActive(false);
+            capturingFlashRef.current = false;
+          }, 120);
+        }, preDelayMs);
+      })();
+    };
+
+    if (isShutterDrag && eng.inputType === 'webcam') {
+      // Rear-curtain shutter drag: allow ~320ms ambient trail integration before firing flash
+      showToast('Shutter Drag · 1/4s...');
+      setTimeout(fireCaptureWithRearCurtain, 320);
+    } else {
+      fireCaptureWithRearCurtain();
+    }
+  }, [captureSnapshotNow, hwTorchSupported, setTrackTorch, showToast]);
 
   const stopVideoRecording = useCallback(() => {
     if (recTimerRef.current) {
@@ -918,7 +966,7 @@ export default function App() {
             const { sw, sh } = getSourceDims();
             const sourceAspect = sw / Math.max(1, sh);
             const targetAspect = getTargetAspect(sw, sh, eng.pro.aspectRatio, eng.mode);
-            const workW = Math.max(180, Math.min(480, Math.round(360 * Math.min(1.4, Math.max(0.62, targetAspect)))));
+            const workW = Math.max(160, Math.min(340, Math.round(280 * Math.min(1.3, Math.max(0.65, targetAspect)))));
             const workH = Math.max(120, Math.round(workW / targetAspect));
             if (workC.width !== workW || workC.height !== workH) {
               workC.width = workW;
@@ -987,7 +1035,11 @@ export default function App() {
 
             const rawImg = fxCtx.getImageData(0, 0, workW, workH);
             const sData = rawImg.data;
-            const outImg = workCtx.createImageData(workW, workH);
+            let outImg = workImgRef.current;
+            if (!outImg || outImg.width !== workW || outImg.height !== workH) {
+              outImg = workCtx.createImageData(workW, workH);
+              workImgRef.current = outImg;
+            }
             const oData = outImg.data;
 
             // Living Eye Gaze & Blink update
@@ -1040,52 +1092,60 @@ export default function App() {
             let lumAccum = 0;
             let lumSamples = 0;
 
-            for (let y = 0; y < workH; y++) {
-              const v = y / workH;
-              for (let x = 0; x < workW; x++) {
-                const u = x / workW;
-                const p = y * workW + x;
-                const dst = p * 4;
-                let su = u;
-                let sv = v;
+            if (!useEyeWarp && (eng.style === 'standard' || eng.mode === 'original')) {
+              oData.set(sData);
+              for (let i = 0; i < sData.length; i += 64) {
+                lumAccum += 0.299 * sData[i] + 0.587 * sData[i + 1] + 0.114 * sData[i + 2];
+                lumSamples++;
+              }
+            } else {
+              for (let y = 0; y < workH; y++) {
+                const v = y / workH;
+                for (let x = 0; x < workW; x++) {
+                  const u = x / workW;
+                  const p = y * workW + x;
+                  const dst = p * 4;
+                  let su = u;
+                  let sv = v;
 
-                if (useEyeWarp) {
-                  const warpEye = (cx: number, cy: number) => {
-                    const dx = u - cx;
-                    const dy = (v - cy) * 1.35;
-                    const d = Math.hypot(dx, dy);
-                    if (d < eyeRadiusWork) {
-                      const falloff = Math.cos((d / eyeRadiusWork) * Math.PI * 0.5);
-                      const w2 = falloff * falloff;
-                      su -= gazeAmpX * w2;
-                      sv -= gazeAmpY * w2;
-                      if (E.blink > 0.01) sv = cy + (sv - cy) / Math.max(0.08, 1 - E.blink * 0.88 * w2);
-                    }
-                  };
-                  warpEye(eyeLxWork, eyeLyWork);
-                  warpEye(eyeRxWork, eyeRyWork);
+                  if (useEyeWarp) {
+                    const warpEye = (cx: number, cy: number) => {
+                      const dx = u - cx;
+                      const dy = (v - cy) * 1.35;
+                      const d = Math.hypot(dx, dy);
+                      if (d < eyeRadiusWork) {
+                        const falloff = Math.cos((d / eyeRadiusWork) * Math.PI * 0.5);
+                        const w2 = falloff * falloff;
+                        su -= gazeAmpX * w2;
+                        sv -= gazeAmpY * w2;
+                        if (E.blink > 0.01) sv = cy + (sv - cy) / Math.max(0.08, 1 - E.blink * 0.88 * w2);
+                      }
+                    };
+                    warpEye(eyeLxWork, eyeLyWork);
+                    warpEye(eyeRxWork, eyeRyWork);
+                  }
+
+                  const sx = Math.max(0, Math.min(workW - 1, Math.round(su * (workW - 1))));
+                  const sy = Math.max(0, Math.min(workH - 1, Math.round(sv * (workH - 1))));
+                  const sIdx = (sy * workW + sx) * 4;
+                  let r = sData[sIdx];
+                  let g = sData[sIdx + 1];
+                  let b = sData[sIdx + 2];
+
+                  if ((p & 15) === 0) {
+                    lumAccum += 0.299 * r + 0.587 * g + 0.114 * b;
+                    lumSamples++;
+                  }
+
+                  if (eng.style !== 'standard' && eng.mode !== 'original') {
+                    [r, g, b] = applyPhotographicStyle(r, g, b, eng.style);
+                  }
+
+                  oData[dst] = r < 0 ? 0 : r > 255 ? 255 : r;
+                  oData[dst + 1] = g < 0 ? 0 : g > 255 ? 255 : g;
+                  oData[dst + 2] = b < 0 ? 0 : b > 255 ? 255 : b;
+                  oData[dst + 3] = 255;
                 }
-
-                const sx = Math.max(0, Math.min(workW - 1, Math.round(su * (workW - 1))));
-                const sy = Math.max(0, Math.min(workH - 1, Math.round(sv * (workH - 1))));
-                const sIdx = (sy * workW + sx) * 4;
-                let r = sData[sIdx];
-                let g = sData[sIdx + 1];
-                let b = sData[sIdx + 2];
-
-                if ((p & 15) === 0) {
-                  lumAccum += 0.299 * r + 0.587 * g + 0.114 * b;
-                  lumSamples++;
-                }
-
-                if (eng.style !== 'standard' && eng.mode !== 'original') {
-                  [r, g, b] = applyPhotographicStyle(r, g, b, eng.style);
-                }
-
-                oData[dst] = r < 0 ? 0 : r > 255 ? 255 : r;
-                oData[dst + 1] = g < 0 ? 0 : g > 255 ? 255 : g;
-                oData[dst + 2] = b < 0 ? 0 : b > 255 ? 255 : b;
-                oData[dst + 3] = 255;
               }
             }
             eng.avgSceneLum = lumSamples > 0 ? lumAccum / lumSamples : 120;
@@ -1152,7 +1212,8 @@ export default function App() {
                       ? `BULB ${(elapsed / 1000).toFixed(1)}s (${frames}f)`
                       : `LONG EXP ${(elapsed / 1000).toFixed(1)}s`,
                 });
-              }
+              },
+              eng.mode
             );
 
             workCtx.putImageData(outImg, 0, 0);
@@ -1182,21 +1243,21 @@ export default function App() {
             applyPostOverlaysAndCinemaFx(outCtx, out, w, h, now, eng.fx, effPro);
             outCtx.restore();
 
-            // Sample Motion Photo pre- & post-shutter frames continuously when enabled
-            const motionBuffering = (eng.pro.motionPhoto || eng.dialMode === 'motion_photo') && !eng.isRecording;
-            if (motionBuffering && now - eng.lastRingSample >= 105) {
+            // Sample Motion Photo pre-shutter frames strictly when in MOTION PHOTO mode
+            const motionBuffering = eng.dialMode === 'motion_photo' && !eng.isRecording;
+            if (motionBuffering && now - eng.lastRingSample >= 160) {
               eng.lastRingSample = now;
               const tc = thumbCanvasRef.current;
               if (tc) {
-                const sc = Math.min(1, 320 / Math.max(w, h));
+                const sc = Math.min(1, 200 / Math.max(w, h));
                 tc.width = Math.max(64, Math.round(w * sc));
                 tc.height = Math.max(64, Math.round(h * sc));
                 const tctx = tc.getContext('2d', { alpha: false });
                 if (tctx) {
                   tctx.drawImage(out, 0, 0, tc.width, tc.height);
-                  const frameUrl = tc.toDataURL('image/jpeg', 0.76);
+                  const frameUrl = tc.toDataURL('image/jpeg', 0.68);
                   eng.motionRing.push(frameUrl);
-                  if (eng.motionRing.length > 14) eng.motionRing.shift();
+                  if (eng.motionRing.length > 12) eng.motionRing.shift();
                 }
               }
             }
@@ -1301,8 +1362,7 @@ export default function App() {
         const idx = Math.max(0, FILTER_CATALOG.findIndex((f) => f.id === mode));
         const delta = e.key === '[' ? -1 : 1;
         const next = FILTER_CATALOG[(idx + delta + FILTER_CATALOG.length) % FILTER_CATALOG.length];
-        setMode(next.id);
-        showToast(next.label);
+        selectFilmMode(next.id);
       } else if (e.key.toLowerCase() === 'g') {
         setPro((p) => ({ ...p, gridThirds: !p.gridThirds }));
       } else if (e.key.toLowerCase() === 'i') {
@@ -1313,17 +1373,12 @@ export default function App() {
     return () => window.removeEventListener('keydown', handleKey);
   }, [handleShutterAction, mode, showToast]);
 
-  // Quick ISO grain preset mapping
-  const handleChangeIso = (iso: 100 | 400 | 800 | 3200) => {
-    setPro((p) => ({ ...p, isoGrain: iso }));
-    const presetMap = {
-      100: { on: true, intensity: 14, size: 1.0, roughness: 30 },
-      400: { on: true, intensity: 28, size: 1.5, roughness: 50 },
-      800: { on: true, intensity: 48, size: 2.0, roughness: 68 },
-      3200: { on: true, intensity: 72, size: 2.75, roughness: 85 },
-    }[iso];
-    setFx((f) => ({ ...f, grain: presetMap }));
-    showToast(`Film Grain: ISO ${iso}`);
+  // Continuous smooth ISO grain mapping
+  const handleChangeIso = (iso: number) => {
+    const rounded = Math.max(100, Math.min(3200, Math.round(iso)));
+    setPro((p) => ({ ...p, isoGrain: rounded }));
+    setFx((f) => ({ ...f, grain: computeGrainFromIso(rounded) }));
+    showToast(`ISO ${rounded}`);
   };
 
   const handleSelectDialMode = (nextDial: CameraDialMode) => {
@@ -1347,10 +1402,201 @@ export default function App() {
   };
 
   const cycleFlashMode = () => {
+    autoShutterDragFlashRef.current = false;
     const seq: FlashMode[] = ['off', 'auto', 'on'];
     const next = seq[(seq.indexOf(flashMode) + 1) % seq.length];
     setFlashMode(next);
     showToast(`Flash: ${next.toUpperCase()}`);
+  };
+
+  const selectFilmMode = (id: string) => {
+    setActivePresetId(null);
+    engineRef.current.computational.sdR = null;
+    engineRef.current.computational.sdG = null;
+    engineRef.current.computational.sdB = null;
+    engineRef.current.computational.sdPrevLum = null;
+    if (id === 'shutter_drag') {
+      if (flashMode === 'off') {
+        autoShutterDragFlashRef.current = true;
+        setFlashMode('on');
+      }
+      setMode('shutter_drag');
+      showToast('Shutter Drag · Slow Shutter + Flash');
+      return;
+    }
+    if (autoShutterDragFlashRef.current) {
+      autoShutterDragFlashRef.current = false;
+      setFlashMode('off');
+    }
+    setMode(id);
+    const meta = FILTER_CATALOG.find((f) => f.id === id);
+    if (meta) showToast(meta.label);
+  };
+
+  const applyCameraPreset = (preset: CameraPresetDefinition) => {
+    engineRef.current.computational.sdR = null;
+    engineRef.current.computational.sdG = null;
+    engineRef.current.computational.sdB = null;
+    engineRef.current.computational.sdPrevLum = null;
+    autoShutterDragFlashRef.current = false;
+
+    const wbKey = preset.wbPreset || 'auto';
+    const wb = WB_PRESETS[wbKey] || WB_PRESETS.auto;
+    const defFx = createDefaultFxState();
+    const defColor = createDefaultColorState();
+    const targetIso = preset.isoGrain || 400;
+    const isoGrainMap = computeGrainFromIso(targetIso);
+
+    setMode(preset.mode);
+    setStyleId(preset.styleId || 'standard');
+    setWbPreset(wbKey);
+    setStudio((s) => ({ ...s, wbKelvin: wb.kelvin, wbTint: wb.tint }));
+    setFlashMode(preset.flashMode || 'off');
+    setHdrEnabled(Boolean(preset.hdrEnabled));
+    setLight({ ...createDefaultLightState(), ...(preset.light || {}) });
+    setColor({
+      ...defColor,
+      ...(preset.color || {}),
+      hsl: preset.color?.hsl ? preset.color.hsl : defColor.hsl,
+    });
+    setDetail({ ...createDefaultDetailState(), ...(preset.detail || {}) });
+    setFx({
+      vignette: { ...defFx.vignette, ...(preset.fx?.vignette || {}) },
+      grain: { ...isoGrainMap, ...(preset.fx?.grain || {}) },
+      glow: { ...defFx.glow, ...(preset.fx?.glow || {}) },
+      blur: { ...defFx.blur, ...(preset.fx?.blur || {}) },
+      fade: { ...defFx.fade, ...(preset.fx?.fade || {}) },
+      sharpen: { ...defFx.sharpen, ...(preset.fx?.sharpen || {}) },
+      ca: { ...defFx.ca, ...(preset.fx?.ca || {}) },
+      leaks: { ...defFx.leaks, ...(preset.fx?.leaks || {}) },
+      halation: { ...defFx.halation, ...(preset.fx?.halation || {}) },
+    });
+    setPro((prev) => {
+      const defPro = createDefaultProState();
+      return {
+        ...defPro,
+        focusPoint: prev.focusPoint,
+        zoom: prev.zoom,
+        zoomShortcuts: prev.zoomShortcuts,
+        gridThirds: prev.gridThirds,
+        gridGolden: prev.gridGolden,
+        grid4x4: prev.grid4x4,
+        multiGrid: prev.multiGrid,
+        timerSec: prev.timerSec,
+        motionPhoto: prev.motionPhoto,
+        isoGrain: targetIso,
+        dateStamp: { ...defPro.dateStamp, on: false },
+        ...(preset.pro || {}),
+      };
+    });
+    setActivePresetId(preset.id);
+    showToast(`Preset: ${preset.name}`);
+  };
+
+  const createCustomPreset = (rawName: string, category: Exclude<CameraPresetCategory, 'all'>) => {
+    const name = rawName.trim();
+    if (!name) return;
+    const filterMeta = FILTER_CATALOG.find((f) => f.id === mode);
+    const words = name.replace(/[^a-zA-Z0-9\s]/g, '').trim().split(/\s+/).filter(Boolean);
+    const badge =
+      words.length >= 2
+        ? `${words[0][0]}${words[1][0]}`.toUpperCase()
+        : (words[0]?.slice(0, 4) || filterMeta?.code || 'USR').toUpperCase();
+    const specs: string[] = [
+      filterMeta?.label || mode,
+      pro.aspectRatio !== 'native' ? pro.aspectRatio : `ISO ${Math.round(pro.isoGrain)}`,
+    ];
+    if (flashMode === 'on') specs.push('Flash On');
+
+    const newPreset: CameraPresetDefinition = {
+      id: `custom_${Date.now()}`,
+      name,
+      tagline: `Custom ${category} camera setup · ${filterMeta?.label || mode}`,
+      badge,
+      category,
+      specs,
+      isCustom: true,
+      mode,
+      styleId,
+      wbPreset,
+      flashMode,
+      hdrEnabled,
+      isoGrain: Math.round(pro.isoGrain),
+      light: { ...light },
+      color: {
+        temperature: color.temperature,
+        tint: color.tint,
+        saturation: color.saturation,
+        vibrance: color.vibrance,
+        hsl: JSON.parse(JSON.stringify(color.hsl)),
+      },
+      detail: { ...detail },
+      fx: JSON.parse(JSON.stringify(fx)),
+      pro: {
+        viewfinderStyle: pro.viewfinderStyle,
+        retroShift: pro.retroShift,
+        retroShiftIntensity: pro.retroShiftIntensity,
+        focusMode: pro.focusMode,
+        aspectRatio: pro.aspectRatio,
+        fisheye: { ...pro.fisheye },
+        portraitBlur: { ...pro.portraitBlur },
+        bokeh: { ...pro.bokeh },
+        miniature: { ...pro.miniature },
+        tiltShift: { ...pro.tiltShift },
+        rgbSplit: { ...pro.rgbSplit },
+        motionTrails: { ...pro.motionTrails },
+        lightTrails: { ...pro.lightTrails },
+        filmBurn: { ...pro.filmBurn },
+        blackBars: { ...pro.blackBars },
+        dateStamp: { ...pro.dateStamp },
+        camcorderHud: { ...pro.camcorderHud },
+      },
+    };
+    setCustomPresets((prev) => [newPreset, ...prev]);
+    setActivePresetId(newPreset.id);
+    showToast(`Saved preset "${name}"`);
+  };
+
+  const deleteCustomPreset = (id: string) => {
+    setCustomPresets((prev) => prev.filter((p) => p.id !== id));
+    if (activePresetId === id) setActivePresetId(null);
+    showToast('Preset deleted');
+  };
+
+  const resetCameraPreset = () => {
+    engineRef.current.computational.sdR = null;
+    engineRef.current.computational.sdG = null;
+    engineRef.current.computational.sdB = null;
+    engineRef.current.computational.sdPrevLum = null;
+    autoShutterDragFlashRef.current = false;
+
+    setActivePresetId(null);
+    setMode('original');
+    setStyleId('standard');
+    setWbPreset('auto');
+    setStudio((s) => ({ ...s, wbKelvin: 5500, wbTint: 0 }));
+    setFlashMode('off');
+    setHdrEnabled(false);
+    setLight(createDefaultLightState());
+    setColor(createDefaultColorState());
+    setDetail(createDefaultDetailState());
+    setFx(createDefaultFxState());
+    setPro((prev) => {
+      const defPro = createDefaultProState();
+      return {
+        ...defPro,
+        focusPoint: prev.focusPoint,
+        zoom: prev.zoom,
+        zoomShortcuts: prev.zoomShortcuts,
+        gridThirds: prev.gridThirds,
+        gridGolden: prev.gridGolden,
+        grid4x4: prev.grid4x4,
+        multiGrid: prev.multiGrid,
+        timerSec: prev.timerSec,
+        motionPhoto: prev.motionPhoto,
+      };
+    });
+    showToast('Camera reset to Default');
   };
 
   const toggleHdrMode = () => {
@@ -1371,8 +1617,7 @@ export default function App() {
   const stepFilmMode = (delta: number) => {
     const idx = Math.max(0, FILTER_CATALOG.findIndex((f) => f.id === mode));
     const next = FILTER_CATALOG[(idx + delta + FILTER_CATALOG.length) % FILTER_CATALOG.length];
-    setMode(next.id);
-    showToast(next.label);
+    selectFilmMode(next.id);
   };
 
   const autoCalibrateSubject = () => {
@@ -1620,10 +1865,10 @@ export default function App() {
           </div>
         )}
 
-        {/* Shutter Flash */}
+        {/* Mechanical Shutter Blink (non-white; white flash is front-camera Retina Flash only) */}
         <div
-          className={`fixed inset-0 bg-white pointer-events-none z-[70] transition-opacity duration-150 ${
-            flashActive ? 'opacity-90' : 'opacity-0'
+          className={`fixed inset-0 bg-black pointer-events-none z-[70] transition-opacity duration-75 ${
+            flashActive ? 'opacity-70' : 'opacity-0'
           }`}
           aria-hidden="true"
         />
@@ -1670,11 +1915,7 @@ export default function App() {
             setFx(createDefaultFxState());
             showToast('Darkroom reset');
           }}
-          onSelectMode={(id) => {
-            setMode(id);
-            const meta = FILTER_CATALOG.find((f) => f.id === id);
-            if (meta) showToast(meta.label);
-          }}
+          onSelectMode={selectFilmMode}
           onStepMode={stepFilmMode}
           onSelectStyle={(s) => setStyleId(s)}
           onSelectWb={(wb) => {
@@ -1731,6 +1972,17 @@ export default function App() {
           onCycleFlash={cycleFlashMode}
           onToggleHdr={toggleHdrMode}
         />
+
+        <PresetsDrawer
+          open={activeDrawer === 'presets'}
+          presets={[...customPresets, ...CAMERA_PRESETS]}
+          activePresetId={activePresetId}
+          onClose={() => setActiveDrawer('none')}
+          onSelectPreset={applyCameraPreset}
+          onCreatePreset={createCustomPreset}
+          onDeletePreset={deleteCustomPreset}
+          onResetPreset={resetCameraPreset}
+        />
       </main>
 
       {/* LIVE IPHONE-STYLE HORIZONTAL FILTER CAROUSEL */}
@@ -1742,11 +1994,7 @@ export default function App() {
         webcamVideoRef={webcamVideoRef}
         inputType={engineRef.current.inputType}
         facingMode={facingMode}
-        onSelectMode={(id) => {
-          setMode(id);
-          const meta = FILTER_CATALOG.find((f) => f.id === id);
-          if (meta) showToast(meta.label);
-        }}
+        onSelectMode={selectFilmMode}
         onClose={() => setFilterCarouselOpen(false)}
       />
 
@@ -1773,6 +2021,10 @@ export default function App() {
           setDarkroomTab('filters');
           setDarkroomTabNonce((n) => n + 1);
           setActiveDrawer((d) => (d === 'darkroom' ? 'none' : 'darkroom'));
+        }}
+        onTogglePresets={() => {
+          setFilterCarouselOpen(false);
+          setActiveDrawer((d) => (d === 'presets' ? 'none' : 'presets'));
         }}
       />
 

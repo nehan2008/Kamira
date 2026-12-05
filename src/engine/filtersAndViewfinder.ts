@@ -25,6 +25,13 @@ export interface ComputationalBuffers {
   ltR: Float32Array | null;
   ltG: Float32Array | null;
   ltB: Float32Array | null;
+  sdR: Float32Array | null;
+  sdG: Float32Array | null;
+  sdB: Float32Array | null;
+  sdPrevR?: Float32Array | null;
+  sdPrevG?: Float32Array | null;
+  sdPrevB?: Float32Array | null;
+  sdPrevLum: Float32Array | null;
 }
 
 export function computeSubjectMask(
@@ -99,7 +106,8 @@ export function applyCinemaProPreEffects(
   P: ProState,
   comp: ComputationalBuffers,
   onLongExpComplete: () => void,
-  onLongExpProgress?: (elapsed: number, duration: number, frames: number) => void
+  onLongExpProgress?: (elapsed: number, duration: number, frames: number) => void,
+  activeMode?: string
 ) {
   const total = workW * workH;
 
@@ -275,6 +283,80 @@ export function applyCinemaProPreEffects(
       oData[i] = Math.min(255, Math.max(oData[i], comp.ltR[p]));
       oData[i + 1] = Math.min(255, Math.max(oData[i + 1], comp.ltG![p]));
       oData[i + 2] = Math.min(255, Math.max(oData[i + 2], comp.ltB![p]));
+    }
+  }
+
+  if (activeMode === 'shutter_drag') {
+    if (!comp.sdR || comp.sdR.length !== total) {
+      comp.sdR = new Float32Array(total);
+      comp.sdG = new Float32Array(total);
+      comp.sdB = new Float32Array(total);
+      comp.sdPrevLum = new Float32Array(total);
+      for (let p = 0, i = 0; p < total; p++, i += 4) {
+        comp.sdR[p] = oData[i];
+        comp.sdG[p] = oData[i + 1];
+        comp.sdB[p] = oData[i + 2];
+        comp.sdPrevLum[p] = 0.2126 * oData[i] + 0.7152 * oData[i + 1] + 0.0722 * oData[i + 2];
+      }
+    }
+    if (!comp.sdPrevR || comp.sdPrevR.length !== total) {
+      comp.sdPrevR = new Float32Array(total);
+      comp.sdPrevG = new Float32Array(total);
+      comp.sdPrevB = new Float32Array(total);
+    }
+    comp.sdPrevR.set(comp.sdR);
+    comp.sdPrevG!.set(comp.sdG!);
+    comp.sdPrevB!.set(comp.sdB!);
+    const prevR = comp.sdPrevR;
+    const prevG = comp.sdPrevG!;
+    const prevB = comp.sdPrevB!;
+    const fx = P.focusPoint.x;
+    const fy = P.focusPoint.y;
+    const aspect = Math.min(1.25, Math.max(0.8, workW / Math.max(1, workH)));
+    const shiftX = Math.round(Math.sin(now * 0.0028) * 1.4);
+    const shiftY = Math.round(Math.cos(now * 0.0021) * 1.1);
+
+    for (let y = 0; y < workH; y++) {
+      const v = y / workH;
+      const sy = Math.max(0, Math.min(workH - 1, y + shiftY));
+      for (let x = 0; x < workW; x++) {
+        const u = x / workW;
+        const sx = Math.max(0, Math.min(workW - 1, x + shiftX));
+        const p = y * workW + x;
+        const sp = sy * workW + sx;
+        const i = p * 4;
+
+        const r0 = oData[i];
+        const g0 = oData[i + 1];
+        const b0 = oData[i + 2];
+        const lum = 0.2126 * r0 + 0.7152 * g0 + 0.0722 * b0;
+        const diff = Math.abs(lum - comp.sdPrevLum![p]);
+        comp.sdPrevLum![p] = lum;
+
+        // Focal flash-freeze zone stays sharp while surroundings carry dragged trails
+        const fDist = Math.hypot((u - fx) * aspect, v - fy);
+        const focusFreeze = Math.max(0, Math.min(1, 1 - (fDist - 0.11) / 0.24));
+        const motionCarry = diff > 9 ? Math.min(0.88, 0.54 + diff / 90) : lum > 158 ? 0.87 : 0.68;
+        const keep = motionCarry * (1 - focusFreeze * 0.68);
+
+        const trR = prevR[sp] * keep + r0 * (1 - keep);
+        const trG = prevG[sp] * keep + g0 * (1 - keep);
+        const trB = prevB[sp] * keep + b0 * (1 - keep);
+        comp.sdR[p] = trR;
+        comp.sdG![p] = trG;
+        comp.sdB![p] = trB;
+
+        // Luminous highlight ghosting blends additively outside the frozen core
+        const liveWeight = 0.24 + focusFreeze * 0.64;
+        const hiPeak = lum > 155 ? 0.25 : 0;
+        const rMix = r0 * liveWeight + Math.max(trR, r0 * hiPeak) * (1 - liveWeight);
+        const gMix = g0 * liveWeight + Math.max(trG, g0 * hiPeak) * (1 - liveWeight);
+        const bMix = b0 * liveWeight + Math.max(trB, b0 * hiPeak) * (1 - liveWeight);
+
+        oData[i] = rMix < 0 ? 0 : rMix > 255 ? 255 : rMix;
+        oData[i + 1] = gMix < 0 ? 0 : gMix > 255 ? 255 : gMix;
+        oData[i + 2] = bMix < 0 ? 0 : bMix > 255 ? 255 : bMix;
+      }
     }
   }
 
@@ -646,6 +728,131 @@ export function renderVisualModes(
       ctx.fillStyle = grad;
       ctx.fillRect(0, 0, w, h);
     }
+    ctx.restore();
+    return;
+  }
+
+  if (mode === 'shutter_drag') {
+    const src = workCtx.getImageData(0, 0, workW, workH).data;
+    const total = workW * workH;
+    const rArr = new Float32Array(total);
+    const gArr = new Float32Array(total);
+    const bArr = new Float32Array(total);
+    for (let i = 0, p = 0; i < src.length; i += 4, p++) {
+      rArr[p] = src[i];
+      gArr[p] = src[i + 1];
+      bArr[p] = src[i + 2];
+    }
+    const streakRad = Math.max(1, Math.round(Math.min(workW, workH) * 0.012));
+    const rb = computeSeparableBoxBlur(rArr, workW, workH, streakRad);
+    const gb = computeSeparableBoxBlur(gArr, workW, workH, streakRad);
+    const bb = computeSeparableBoxBlur(bArr, workW, workH, streakRad);
+
+    const baseOut = fxCtx.createImageData(workW, workH);
+    const od = baseOut.data;
+    const tick = Math.floor(now / 55);
+    const fx = focusPoint.x;
+    const fy = focusPoint.y;
+    const aspect = Math.min(1.25, Math.max(0.8, workW / Math.max(1, workH)));
+
+    for (let y = 0; y < workH; y++) {
+      const v = y / workH;
+      for (let x = 0; x < workW; x++) {
+        const u = x / workW;
+        const p = y * workW + x;
+        const dst = p * 4;
+        const dist = Math.hypot((u - fx) * aspect, v - fy);
+        const focusFreeze = Math.max(0, Math.min(1, 1 - (dist - 0.12) / 0.28));
+
+        let r = rArr[p];
+        let g = gArr[p];
+        let b = bArr[p];
+        const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        const t = lum / 255;
+
+        // Wong Kar-wai nightlife cinema grade: cool emerald-teal shadows + warm flash-lit highlights
+        r = r * (0.86 + t * 0.28 + focusFreeze * 0.08) + t * 14;
+        g = g * (0.98 + (1 - t) * 0.09) + (1 - t) * 14;
+        b = b * (1.06 - t * 0.14) + (1 - t) * 18;
+
+        // Subtle highlight halation & peripheral drag soften outside focused subject
+        const bloom = Math.max(0, (lum - 165) / 90) * 0.42;
+        const smear = (1 - focusFreeze) * 0.34;
+        r = r * (1 - smear) + rb[p] * smear + bloom * 56;
+        g = g * (1 - smear) + gb[p] * smear + bloom * 48;
+        b = b * (1 - smear) + bb[p] * smear + bloom * 34;
+
+        // Fine high-ISO film grain
+        const grain = ((((x * 73856093) ^ (y * 19349663) ^ (tick * 83492791)) & 255) / 255 - 0.5) * 20;
+        od[dst] = clampByte((r - 128) * 1.12 + 128 + grain);
+        od[dst + 1] = clampByte((g - 128) * 1.1 + 128 + grain * 0.9);
+        od[dst + 2] = clampByte((b - 128) * 1.12 + 128 + grain);
+        od[dst + 3] = 255;
+      }
+    }
+    fxCtx.putImageData(baseOut, 0, 0);
+
+    // Prepare soft-smeared ghost buffer in effCanvas
+    const ghostOut = effCtx.createImageData(workW, workH);
+    const gd = ghostOut.data;
+    for (let p = 0; p < total; p++) {
+      const dst = p * 4;
+      const lum = 0.2126 * rb[p] + 0.7152 * gb[p] + 0.0722 * bb[p];
+      const hiBoost = lum > 140 ? 1.28 : 0.85;
+      gd[dst] = clampByte(rb[p] * 0.96 * hiBoost);
+      gd[dst + 1] = clampByte(gb[p] * 1.06 * hiBoost);
+      gd[dst + 2] = clampByte(bb[p] * 0.98 * hiBoost);
+      gd[dst + 3] = 255;
+    }
+    effCanvas.width = workW;
+    effCanvas.height = workH;
+    effCtx.putImageData(ghostOut, 0, 0);
+
+    // Base graded exposure
+    ctx.save();
+    ctx.drawImage(fxCanvas, 0, 0, w, h);
+
+    // Multi-exposure handheld shutter-drag echoes (gentle twist + lateral streak)
+    const phase = now * 0.0018;
+    const sweep = Math.min(w, h) * 0.032;
+    const echoes = [
+      { dx: -sweep * 1.15 + Math.sin(phase) * (w * 0.008), dy: sweep * 0.42, rot: -0.028, alpha: 0.34, comp: 'screen' as GlobalCompositeOperation },
+      { dx: -sweep * 2.1 + Math.cos(phase * 0.8) * (w * 0.01), dy: sweep * 0.85, rot: -0.052, alpha: 0.22, comp: 'lighter' as GlobalCompositeOperation },
+      { dx: sweep * 0.85, dy: -sweep * 0.35, rot: 0.022, alpha: 0.26, comp: 'screen' as GlobalCompositeOperation },
+    ];
+    for (const ec of echoes) {
+      ctx.save();
+      ctx.globalCompositeOperation = ec.comp;
+      ctx.globalAlpha = ec.alpha;
+      ctx.translate(w * fx + ec.dx, h * fy + ec.dy);
+      ctx.rotate(ec.rot);
+      ctx.drawImage(effCanvas, -w * fx, -h * fy, w, h);
+      ctx.restore();
+    }
+
+    // Rear-curtain flash freeze clip: restore crisp sharp focal zone on top of ghost trails
+    const freezeR = Math.min(w, h) * 0.24;
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(w * fx, h * fy, freezeR, 0, Math.PI * 2);
+    ctx.clip();
+    ctx.globalAlpha = 0.72;
+    ctx.drawImage(fxCanvas, 0, 0, w, h);
+    ctx.restore();
+
+    // Subtle flash-falloff vignette
+    const vigR = Math.max(
+      Math.hypot(w * fx, h * fy),
+      Math.hypot(w * (1 - fx), h * fy),
+      Math.hypot(w * fx, h * (1 - fy)),
+      Math.hypot(w * (1 - fx), h * (1 - fy))
+    );
+    const vig = ctx.createRadialGradient(w * fx, h * fy, vigR * 0.22, w * fx, h * fy, vigR * 0.94);
+    vig.addColorStop(0, 'rgba(255, 244, 222, 0.06)');
+    vig.addColorStop(0.65, 'rgba(6, 18, 16, 0.14)');
+    vig.addColorStop(1, 'rgba(3, 8, 9, 0.56)');
+    ctx.fillStyle = vig;
+    ctx.fillRect(0, 0, w, h);
     ctx.restore();
     return;
   }
@@ -2510,6 +2717,8 @@ export const applyWarmMatteFilm = (ctx: CanvasRenderingContext2D, srcCanvas: HTM
   runSingleFilter('warm_matte_film', ctx, srcCanvas);
 export const applySoftGrainTimeFeel = (ctx: CanvasRenderingContext2D, srcCanvas: HTMLCanvasElement) =>
   runSingleFilter('soft_grain_time_feel', ctx, srcCanvas);
+export const applyShutterDrag = (ctx: CanvasRenderingContext2D, srcCanvas: HTMLCanvasElement) =>
+  runSingleFilter('shutter_drag', ctx, srcCanvas);
 
 export const FILTERS = {
   dreamy_pastel_haze: applyDreamyPastelHaze,
@@ -2525,6 +2734,7 @@ export const FILTERS = {
   lockscreen_overlay: applyLockscreenOverlay,
   warm_matte_film: applyWarmMatteFilm,
   soft_grain_time_feel: applySoftGrainTimeFeel,
+  shutter_drag: applyShutterDrag,
 } as const;
 
 export function renderFilter(

@@ -202,7 +202,7 @@ export const SwipeBottomSheet: React.FC<SwipeBottomSheetProps> = ({
         ref={sheetRef}
         aria-label={ariaLabel}
         onPointerDown={handlePointerDown}
-        className={`relative z-10 w-full ${maxWidthClass} ${maxHeightClass} rounded-t-2xl bg-[#111110]/90 backdrop-blur-xl border-t md:border-x border-white/10 flex flex-col overflow-hidden pointer-events-auto transition-transform duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+        className={`relative z-10 w-full ${maxWidthClass} ${maxHeightClass} rounded-t-2xl bg-[#111110]/96 border-t md:border-x border-white/10 flex flex-col overflow-hidden pointer-events-auto will-change-transform transition-transform duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] ${
           mounted ? 'translate-y-0' : 'translate-y-full'
         }`}
       >

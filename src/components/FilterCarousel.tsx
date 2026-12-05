@@ -37,6 +37,7 @@ export const FilterCarousel: React.FC<FilterCarouselProps> = ({
 
   const panelRef = useRef<HTMLDivElement | null>(null);
   const stripRef = useRef<HTMLDivElement | null>(null);
+  const thumbsCacheRef = useRef<{ key: string; map: Record<string, string> }>({ key: '', map: {} });
   const baseCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const fxCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const effCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -147,7 +148,7 @@ export const FilterCarousel: React.FC<FilterCarouselProps> = ({
     };
   }, [open, dismissAnimated]);
 
-  // Generate real live visual preview thumbnails using the exact rendering engine at 64x64
+  // Generate cached visual preview thumbnails smoothly without stalling slide animations or 60fps viewfinder
   useEffect(() => {
     if (!open) return;
 
@@ -156,7 +157,7 @@ export const FilterCarousel: React.FC<FilterCarouselProps> = ({
     if (!effCanvasRef.current) effCanvasRef.current = document.createElement('canvas');
     if (!outCanvasRef.current) outCanvasRef.current = document.createElement('canvas');
 
-    const SIZE = 64;
+    const SIZE = 48;
     const baseC = baseCanvasRef.current;
     const fxC = fxCanvasRef.current;
     const effC = effCanvasRef.current;
@@ -168,8 +169,14 @@ export const FilterCarousel: React.FC<FilterCarouselProps> = ({
     outC.width = SIZE;
     outC.height = SIZE;
 
+    const srcKey = `${inputType}:${facingMode}:${sourceCanvasRef.current?.width || 0}x${sourceCanvasRef.current?.height || 0}`;
+    if (thumbsCacheRef.current.key !== srcKey) {
+      thumbsCacheRef.current = { key: srcKey, map: {} };
+    }
+
     let cancelled = false;
     let rafId = 0;
+    let startDelayId: ReturnType<typeof setTimeout> | null = null;
 
     const captureBaseSnapshot = (): boolean => {
       const bCtx = baseC.getContext('2d', { willReadFrequently: true });
@@ -209,42 +216,44 @@ export const FilterCarousel: React.FC<FilterCarouselProps> = ({
       return true;
     };
 
-    const runBatchRender = () => {
+    const runBatchRender = (forceAllVisible = false) => {
       if (cancelled) return;
       if (!captureBaseSnapshot()) {
-        rafId = requestAnimationFrame(runBatchRender);
+        rafId = requestAnimationFrame(() => runBatchRender(forceAllVisible));
         return;
       }
 
       const outCtx = outC.getContext('2d', { alpha: false });
       if (!outCtx) return;
 
-      // Prioritize active category filters first so scrolling feels instant
-      const ordered = [
-        ...visibleFilters,
-        ...FILTER_CATALOG.filter((f) => !visibleFilters.some((v) => v.id === f.id)),
-      ];
+      const queue = forceAllVisible
+        ? visibleFilters
+        : visibleFilters.filter((f) => !thumbsCacheRef.current.map[f.id]);
+
+      if (queue.length === 0) return;
 
       let cursor = 0;
       const step = () => {
         if (cancelled) return;
         const batchUpdates: Record<string, string> = {};
         const now = performance.now();
-        const BATCH_SIZE = 5;
+        const BATCH_SIZE = 2;
 
-        for (let k = 0; k < BATCH_SIZE && cursor < ordered.length; k++, cursor++) {
-          const item = ordered[cursor];
+        for (let k = 0; k < BATCH_SIZE && cursor < queue.length; k++, cursor++) {
+          const item = queue[cursor];
           if (ASCII_MODES.has(item.id)) {
-            renderAsciiAndBrailleModes(outCtx, baseC, SIZE, SIZE, item.id, 38, 1.28, 0.05);
+            renderAsciiAndBrailleModes(outCtx, baseC, SIZE, SIZE, item.id, 34, 1.28, 0.05);
           } else {
             renderVisualModes(outCtx, baseC, fxC, effC, SIZE, SIZE, item.id, now, { x: 0.5, y: 0.45 });
           }
-          batchUpdates[item.id] = outC.toDataURL('image/jpeg', 0.72);
+          const url = outC.toDataURL('image/jpeg', 0.68);
+          batchUpdates[item.id] = url;
+          thumbsCacheRef.current.map[item.id] = url;
         }
 
         setThumbs((prev) => ({ ...prev, ...batchUpdates }));
 
-        if (cursor < ordered.length) {
+        if (cursor < queue.length) {
           rafId = requestAnimationFrame(step);
         }
       };
@@ -252,17 +261,19 @@ export const FilterCarousel: React.FC<FilterCarouselProps> = ({
       rafId = requestAnimationFrame(step);
     };
 
-    runBatchRender();
+    startDelayId = setTimeout(() => {
+      if (!cancelled) runBatchRender(false);
+    }, 140);
 
-    // Refresh live camera previews gently every 1.1s without impacting 60fps viewfinder
     const refreshId = isLiveCam
       ? setInterval(() => {
-          if (!cancelled) runBatchRender();
-        }, 1100)
+          if (!cancelled) runBatchRender(true);
+        }, 2200)
       : null;
 
     return () => {
       cancelled = true;
+      if (startDelayId) clearTimeout(startDelayId);
       cancelAnimationFrame(rafId);
       if (refreshId) clearInterval(refreshId);
     };
@@ -287,7 +298,7 @@ export const FilterCarousel: React.FC<FilterCarouselProps> = ({
           velocityY: 0,
         };
       }}
-      className={`w-full bg-[#0d0d0c]/90 backdrop-blur-xl border-t border-white/10 pt-1.5 pb-2 select-none transition-transform duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+      className={`w-full bg-[#0d0d0c]/96 border-t border-white/10 pt-1.5 pb-2 select-none will-change-transform transition-transform duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] ${
         mounted ? 'translate-y-0' : 'translate-y-4 opacity-0'
       }`}
     >

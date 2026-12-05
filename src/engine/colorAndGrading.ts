@@ -170,41 +170,6 @@ export function applyStudioGradingAndDetail(
   const brightShift = L.brightness * 0.95;
   const cFactor = 1 + L.contrast / 115;
 
-  for (let i = 0; i < 256; i++) {
-    let r = i;
-    let g = i;
-    let b = i;
-    if (L.exposure !== 0) {
-      r *= evGain;
-      g *= evGain;
-      b *= evGain;
-      if (evGain > 1) {
-        const k = 1 - 1 / Math.pow(evGain, 0.35);
-        r = (255 * r) / (r + 255 * k + 1e-4);
-        g = (255 * g) / (g + 255 * k + 1e-4);
-        b = (255 * b) / (b + 255 * k + 1e-4);
-      }
-    }
-    r *= gainR;
-    g *= gainG;
-    b *= gainB;
-    if (L.brightness !== 0 || L.contrast !== 0) {
-      r = (r - 128) * cFactor + 128 + brightShift;
-      g = (g - 128) * cFactor + 128 + brightShift;
-      b = (b - 128) * cFactor + 128 + brightShift;
-    }
-    if (fadeNorm > 0.001) {
-      const floor = fadeNorm * 44;
-      const comp = 1 - fadeNorm * 0.24;
-      r = r * comp + floor;
-      g = g * comp + floor;
-      b = b * comp + floor * 1.06;
-    }
-    toneLutR[i] = r;
-    toneLutG[i] = g;
-    toneLutB[i] = b;
-  }
-
   let hasHsl = false;
   for (let i = 0; i < HSL_BANDS.length; i++) {
     const b = C.hsl[HSL_BANDS[i].key];
@@ -215,81 +180,128 @@ export function applyStudioGradingAndDetail(
   }
   const hasToneCurves = L.highlights !== 0 || L.shadows !== 0 || L.whites !== 0 || L.blacks !== 0;
   const hasSatVib = C.saturation !== 0 || C.vibrance !== 0;
+  const hasTonePass =
+    L.exposure !== 0 ||
+    L.brightness !== 0 ||
+    L.contrast !== 0 ||
+    hasToneCurves ||
+    hasSatVib ||
+    hasHsl ||
+    fadeNorm > 0.001 ||
+    Math.abs(tempNorm) > 0.001 ||
+    Math.abs(tintNorm) > 0.001;
 
-  const highAmt = L.highlights / 100;
-  const shadAmt = L.shadows / 100;
-  const whiteAmt = L.whites / 100;
-  const blackAmt = L.blacks / 100;
-  const satFactor = 1 + C.saturation / 100;
-  const vibAmt = C.vibrance / 100;
-
-  for (let i = 0; i < oData.length; i += 4) {
-    let r = toneLutR[oData[i]];
-    let g = toneLutG[oData[i + 1]];
-    let b = toneLutB[oData[i + 2]];
-
-    if (hasToneCurves) {
-      const lum = Math.max(0, Math.min(255, 0.2126 * r + 0.7152 * g + 0.0722 * b));
-      const t = lum / 255;
-      const invT = 1 - t;
-      const shadMask = invT * invT;
-      const highMask = t * t;
-      const delta =
-        shadAmt * shadMask * 78 +
-        highAmt * highMask * 78 +
-        blackAmt * shadMask * invT * invT * 64 +
-        whiteAmt * highMask * t * t * 64;
-      r += delta;
-      g += delta;
-      b += delta;
-    }
-
-    if (hasSatVib) {
-      const gray = 0.299 * r + 0.587 * g + 0.114 * b;
-      const maxC = Math.max(r, g, b);
-      const minC = Math.min(r, g, b);
-      const satEst = maxC > 1 ? (maxC - minC) / maxC : 0;
-      const skinProtect = r > g && g > b ? 0.62 : 1.0;
-      const totalSat = Math.max(0, satFactor + vibAmt * (1 - satEst) * skinProtect);
-      r = gray + (r - gray) * totalSat;
-      g = gray + (g - gray) * totalSat;
-      b = gray + (b - gray) * totalSat;
-    }
-
-    if (hasHsl) {
-      const cr = r < 0 ? 0 : r > 255 ? 255 : r;
-      const cg = g < 0 ? 0 : g > 255 ? 255 : g;
-      const cb = b < 0 ? 0 : b > 255 ? 255 : b;
-      let [hDeg, sVal, lVal] = rgbToHsl(cr, cg, cb);
-      if (sVal > 0.02) {
-        let dH = 0;
-        let dS = 0;
-        let dL = 0;
-        for (let bi = 0; bi < HSL_BANDS.length; bi++) {
-          const band = HSL_BANDS[bi];
-          const adj = C.hsl[band.key];
-          if (adj.h === 0 && adj.s === 0 && adj.l === 0) continue;
-          let diff = Math.abs(hDeg - band.center);
-          if (diff > 180) diff = 360 - diff;
-          if (diff < band.width) {
-            const w = 0.5 * (1 + Math.cos((Math.PI * diff) / band.width));
-            dH += adj.h * 0.32 * w;
-            dS += (adj.s / 100) * w;
-            dL += (adj.l / 100) * 0.42 * w;
-          }
-        }
-        if (dH !== 0 || dS !== 0 || dL !== 0) {
-          hDeg += dH;
-          sVal = Math.max(0, Math.min(1, sVal * (1 + dS)));
-          lVal = Math.max(0, Math.min(1, lVal + dL * (1 - Math.abs(lVal - 0.5))));
-          [r, g, b] = hslToRgb(hDeg, sVal, lVal);
+  if (hasTonePass) {
+    for (let i = 0; i < 256; i++) {
+      let r = i;
+      let g = i;
+      let b = i;
+      if (L.exposure !== 0) {
+        r *= evGain;
+        g *= evGain;
+        b *= evGain;
+        if (evGain > 1) {
+          const k = 1 - 1 / Math.pow(evGain, 0.35);
+          r = (255 * r) / (r + 255 * k + 1e-4);
+          g = (255 * g) / (g + 255 * k + 1e-4);
+          b = (255 * b) / (b + 255 * k + 1e-4);
         }
       }
+      r *= gainR;
+      g *= gainG;
+      b *= gainB;
+      if (L.brightness !== 0 || L.contrast !== 0) {
+        r = (r - 128) * cFactor + 128 + brightShift;
+        g = (g - 128) * cFactor + 128 + brightShift;
+        b = (b - 128) * cFactor + 128 + brightShift;
+      }
+      if (fadeNorm > 0.001) {
+        const floor = fadeNorm * 44;
+        const comp = 1 - fadeNorm * 0.24;
+        r = r * comp + floor;
+        g = g * comp + floor;
+        b = b * comp + floor * 1.06;
+      }
+      toneLutR[i] = r;
+      toneLutG[i] = g;
+      toneLutB[i] = b;
     }
 
-    oData[i] = r < 0 ? 0 : r > 255 ? 255 : r;
-    oData[i + 1] = g < 0 ? 0 : g > 255 ? 255 : g;
-    oData[i + 2] = b < 0 ? 0 : b > 255 ? 255 : b;
+    const highAmt = L.highlights / 100;
+    const shadAmt = L.shadows / 100;
+    const whiteAmt = L.whites / 100;
+    const blackAmt = L.blacks / 100;
+    const satFactor = 1 + C.saturation / 100;
+    const vibAmt = C.vibrance / 100;
+
+    for (let i = 0; i < oData.length; i += 4) {
+      let r = toneLutR[oData[i]];
+      let g = toneLutG[oData[i + 1]];
+      let b = toneLutB[oData[i + 2]];
+
+      if (hasToneCurves) {
+        const lum = Math.max(0, Math.min(255, 0.2126 * r + 0.7152 * g + 0.0722 * b));
+        const t = lum / 255;
+        const invT = 1 - t;
+        const shadMask = invT * invT;
+        const highMask = t * t;
+        const delta =
+          shadAmt * shadMask * 78 +
+          highAmt * highMask * 78 +
+          blackAmt * shadMask * invT * invT * 64 +
+          whiteAmt * highMask * t * t * 64;
+        r += delta;
+        g += delta;
+        b += delta;
+      }
+
+      if (hasSatVib) {
+        const gray = 0.299 * r + 0.587 * g + 0.114 * b;
+        const maxC = Math.max(r, g, b);
+        const minC = Math.min(r, g, b);
+        const satEst = maxC > 1 ? (maxC - minC) / maxC : 0;
+        const skinProtect = r > g && g > b ? 0.62 : 1.0;
+        const totalSat = Math.max(0, satFactor + vibAmt * (1 - satEst) * skinProtect);
+        r = gray + (r - gray) * totalSat;
+        g = gray + (g - gray) * totalSat;
+        b = gray + (b - gray) * totalSat;
+      }
+
+      if (hasHsl) {
+        const cr = r < 0 ? 0 : r > 255 ? 255 : r;
+        const cg = g < 0 ? 0 : g > 255 ? 255 : g;
+        const cb = b < 0 ? 0 : b > 255 ? 255 : b;
+        let [hDeg, sVal, lVal] = rgbToHsl(cr, cg, cb);
+        if (sVal > 0.02) {
+          let dH = 0;
+          let dS = 0;
+          let dL = 0;
+          for (let bi = 0; bi < HSL_BANDS.length; bi++) {
+            const band = HSL_BANDS[bi];
+            const adj = C.hsl[band.key];
+            if (adj.h === 0 && adj.s === 0 && adj.l === 0) continue;
+            let diff = Math.abs(hDeg - band.center);
+            if (diff > 180) diff = 360 - diff;
+            if (diff < band.width) {
+              const w = 0.5 * (1 + Math.cos((Math.PI * diff) / band.width));
+              dH += adj.h * 0.32 * w;
+              dS += (adj.s / 100) * w;
+              dL += (adj.l / 100) * 0.42 * w;
+            }
+          }
+          if (dH !== 0 || dS !== 0 || dL !== 0) {
+            hDeg += dH;
+            sVal = Math.max(0, Math.min(1, sVal * (1 + dS)));
+            lVal = Math.max(0, Math.min(1, lVal + dL * (1 - Math.abs(lVal - 0.5))));
+            [r, g, b] = hslToRgb(hDeg, sVal, lVal);
+          }
+        }
+      }
+
+      oData[i] = r < 0 ? 0 : r > 255 ? 255 : r;
+      oData[i + 1] = g < 0 ? 0 : g > 255 ? 255 : g;
+      oData[i + 2] = b < 0 ? 0 : b > 255 ? 255 : b;
+    }
   }
 
   const effSharp = Math.max(D.sharpness, FX.sharpen.on ? FX.sharpen.amount : 0);
@@ -414,7 +426,7 @@ export function applyStudioGradingAndDetail(
         const dst = p * 4;
         const wBlur =
           effBlurMode === 'radial'
-            ? Math.max(0, Math.min(1, (Math.hypot((u - cx) * aspect, v - cy) - 0.12) / 0.34))
+            ? Math.max(0, Math.min(1, (Math.sqrt(((u - cx) * aspect) ** 2 + (v - cy) ** 2) - 0.12) / 0.34))
             : 1.0;
         oData[dst] = rArr[p] * (1 - wBlur) + rb[p] * wBlur;
         oData[dst + 1] = gArr[p] * (1 - wBlur) + gb[p] * wBlur;
@@ -430,7 +442,7 @@ export function applyStudioGradingAndDetail(
       const vn = (y / workH - 0.5) * 2;
       for (let x = 0; x < workW; x++) {
         const un = (x / workW - 0.5) * 2;
-        const shift = Math.hypot(un, vn) * maxShift;
+        const shift = Math.sqrt(un * un + vn * vn) * maxShift;
         const rx = Math.max(0, Math.min(workW - 1, Math.round(x + un * shift)));
         const ry = Math.max(0, Math.min(workH - 1, Math.round(y + vn * shift * 0.4)));
         const bx = Math.max(0, Math.min(workW - 1, Math.round(x - un * shift)));
@@ -443,17 +455,20 @@ export function applyStudioGradingAndDetail(
   }
 
   if (FX.grain.on && FX.grain.intensity > 0) {
-    const gAmp = (FX.grain.intensity / 100) * 52;
-    const gSize = Math.max(1, Math.round(FX.grain.size));
+    const gAmp = (FX.grain.intensity / 100) * 26;
+    const sizeNorm = Math.max(0, Math.min(1, (FX.grain.size - 1) / 3));
+    const coarseMix = sizeNorm * 0.68;
+    const fineMix = 1 - coarseMix;
     const rough = FX.grain.roughness / 100;
     const tick = Math.floor(now / 42);
     for (let y = 0; y < workH; y++) {
-      const gy = (y / gSize) | 0;
+      const gy = y >> 1;
       for (let x = 0; x < workW; x++) {
-        const gx = (x / gSize) | 0;
-        const n1 = ((((gx * 73856093) ^ (gy * 19349663) ^ (tick * 83492791)) & 255) / 255) - 0.5;
-        const n2 = ((((x * 48271) ^ (y * 16807) ^ (tick * 31)) & 255) / 255) - 0.5;
-        const grainVal = (n1 * (0.45 + 0.55 * rough) + n2 * (0.55 * (1 - rough))) * gAmp;
+        const gx = x >> 1;
+        const nCoarse = ((((gx * 73856093) ^ (gy * 19349663) ^ (tick * 83492791)) & 255) / 255) - 0.5;
+        const nFine = ((((x * 48271) ^ (y * 16807) ^ (tick * 31)) & 255) / 255) - 0.5;
+        const mixed = nFine * (fineMix + (1 - rough) * 0.25) + nCoarse * (coarseMix + rough * 0.25);
+        const grainVal = (mixed / (1 + 0.25)) * gAmp;
         const dst = (y * workW + x) * 4;
         const r = oData[dst] + grainVal;
         const g = oData[dst + 1] + grainVal;
@@ -473,7 +488,7 @@ export function applyStudioGradingAndDetail(
       const vn = (y / workH - 0.5) * 1.414;
       for (let x = 0; x < workW; x++) {
         const un = (x / workW - 0.5) * 1.414;
-        const dist = Math.hypot(un, vn);
+        const dist = Math.sqrt(un * un + vn * vn);
         const t = Math.max(0, Math.min(1, (dist - mid) / feath));
         const smoothT = t * t * (3 - 2 * t);
         const dst = (y * workW + x) * 4;

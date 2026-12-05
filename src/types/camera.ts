@@ -56,6 +56,7 @@ export interface FilterDefinition {
 export const FILTER_CATALOG: FilterDefinition[] = [
   // Original Unfiltered Camera
   { id: 'original', label: 'Original', category: 'original', tags: ['original'], code: 'RAW' },
+  { id: 'shutter_drag', label: 'Shutter Drag', category: 'cinematic', tags: ['cinematic', 'film', 'retro', 'artistic'], code: 'DRAG' },
 
   // Kodak & Classic Film Stocks
   { id: 'kodak_gold', label: 'Kodak Gold 200', category: 'kodak', tags: ['kodak', 'film', 'warm', 'retro'], code: 'G200' },
@@ -239,7 +240,7 @@ export interface ProState {
   retroShiftIntensity: number;
   focusMode: QuickFocusMode;
   focusPoint: { x: number; y: number };
-  isoGrain: 100 | 400 | 800 | 3200;
+  isoGrain: number;
 
   falseColor: boolean;
   aspectRatio: string;
@@ -314,7 +315,7 @@ export interface GeminiFilmRecipe {
   exposureEv: number;
   contrast: number;
   temperature: number;
-  grainIso: 100 | 400 | 800 | 3200;
+  grainIso: number;
   halation: number;
   vignette: number;
   captionNote: string;
@@ -425,3 +426,378 @@ export function createDefaultProState(): ProState {
     intervalCount: 4,
   };
 }
+
+export function computeGrainFromIso(iso: number): {
+  on: boolean;
+  intensity: number;
+  size: number;
+  roughness: number;
+} {
+  const clamped = Math.max(100, Math.min(3200, Number(iso) || 400));
+  const t = Math.log2(clamped / 100) / 5; // 0 at ISO 100 -> 1 at ISO 3200
+  return {
+    on: true,
+    intensity: Math.round(8 + t * 28), // gentle 8..36 range
+    size: Number((1.0 + t * 0.75).toFixed(2)), // fine 1.0..1.75 range
+    roughness: Math.round(24 + t * 42), // 24..66 range
+  };
+}
+
+export type CameraPresetCategory = 'all' | 'night' | 'film' | 'portrait' | 'retro';
+
+export interface CameraPresetDefinition {
+  id: string;
+  name: string;
+  tagline: string;
+  badge: string;
+  category: Exclude<CameraPresetCategory, 'all'>;
+  specs: string[];
+  isCustom?: boolean;
+  mode: string;
+  styleId?: string;
+  wbPreset?: string;
+  flashMode?: 'off' | 'auto' | 'on';
+  hdrEnabled?: boolean;
+  isoGrain?: number;
+  light?: Partial<LightState>;
+  color?: Partial<Omit<ColorState, 'hsl' | 'activeHslBand'>> & {
+    hsl?: ColorState['hsl'];
+  };
+  detail?: Partial<DetailState>;
+  fx?: {
+    [K in keyof FxState]?: Partial<FxState[K]>;
+  };
+  pro?: Partial<ProState>;
+}
+
+export const CAMERA_PRESETS: CameraPresetDefinition[] = [
+  {
+    id: 'cinestill_800t',
+    name: 'CineStill 800T',
+    tagline: 'Tungsten cinema film with cool shadows & signature red halation glow',
+    badge: '800T',
+    category: 'night',
+    specs: ['Tungsten', 'Halation', 'ISO 800'],
+    mode: 'cinematic_teal_amber',
+    styleId: 'ip_cool',
+    wbPreset: 'tungsten',
+    flashMode: 'off',
+    hdrEnabled: true,
+    isoGrain: 800,
+    light: { contrast: 14, highlights: -22, shadows: 14 },
+    color: { temperature: -16, vibrance: 14 },
+    fx: {
+      halation: { on: true, intensity: 70, spread: 58 },
+      glow: { on: true, strength: 22, softness: 62 },
+      vignette: { on: true, intensity: 36, midpoint: 48, feather: 58 },
+    },
+    pro: {
+      retroShift: 'kodachrome_drift',
+      retroShiftIntensity: 38,
+      viewfinderStyle: 'rangefinder',
+    },
+  },
+  {
+    id: 'hong_kong_night',
+    name: 'Hong Kong Night',
+    tagline: 'Emerald neon shadows, amber halation bloom & CinemaScope matte',
+    badge: 'T&A',
+    category: 'night',
+    specs: ['Teal & Amber', '2.35:1', 'Halation'],
+    mode: 'cinematic_teal_amber',
+    styleId: 'ip_dramatic',
+    wbPreset: 'tungsten',
+    flashMode: 'off',
+    hdrEnabled: true,
+    isoGrain: 800,
+    light: { contrast: 16, highlights: -24, shadows: 18 },
+    color: { vibrance: 18 },
+    fx: {
+      halation: { on: true, intensity: 62, spread: 55 },
+      glow: { on: true, strength: 26, softness: 65 },
+      vignette: { on: true, intensity: 40, midpoint: 48, feather: 58 },
+    },
+    pro: {
+      retroShift: 'kodachrome_drift',
+      retroShiftIntensity: 42,
+      blackBars: { on: true, preset: '2.35', thickness: 12 },
+      viewfinderStyle: 'rangefinder',
+    },
+  },
+  {
+    id: 'bleach_bypass',
+    name: 'Eterna Bleach Bypass',
+    tagline: 'Gritty silver-retention cinema stock with deep shadows & muted tones',
+    badge: 'BLC',
+    category: 'night',
+    specs: ['Muted Color', 'High Contrast', 'ISO 800'],
+    mode: 'drama',
+    styleId: 'ip_dramatic',
+    wbPreset: 'auto',
+    flashMode: 'off',
+    hdrEnabled: false,
+    isoGrain: 800,
+    light: { contrast: 24, highlights: -16, blacks: -16 },
+    color: { saturation: -34, vibrance: -10 },
+    detail: { clarity: 22, sharpness: 16 },
+    fx: {
+      vignette: { on: true, intensity: 42, midpoint: 46, feather: 54 },
+    },
+    pro: {
+      retroShift: 'off',
+      viewfinderStyle: 'super8',
+    },
+  },
+  {
+    id: 'fuji_classic_chrome',
+    name: 'Fuji Classic Chrome',
+    tagline: 'Documentary muted hues, crisp midtones & desaturated highlight roll-off',
+    badge: 'CC',
+    category: 'film',
+    specs: ['Documentary', 'Muted Sat', 'ISO 400'],
+    mode: 'warm_analog',
+    styleId: 'ip_rich',
+    wbPreset: 'daylight',
+    flashMode: 'off',
+    hdrEnabled: false,
+    isoGrain: 400,
+    light: { contrast: 14, highlights: -18, shadows: -10 },
+    color: { saturation: -14, vibrance: 10 },
+    detail: { clarity: 10 },
+    fx: {
+      vignette: { on: true, intensity: 24, midpoint: 54, feather: 60 },
+    },
+    pro: {
+      retroShift: 'kodachrome_drift',
+      retroShiftIntensity: 32,
+      viewfinderStyle: 'rangefinder',
+    },
+  },
+  {
+    id: 'nostalgic_neg',
+    name: "Nostalgic Neg '70s",
+    tagline: 'Amber-kissed highlights, rich warm shadows & 1970s print atmosphere',
+    badge: 'NN70',
+    category: 'film',
+    specs: ['Amber Tone', 'Matte Fade', 'ISO 400'],
+    mode: 'warm_matte_film',
+    styleId: 'px_golden',
+    wbPreset: 'cloudy',
+    flashMode: 'off',
+    hdrEnabled: true,
+    isoGrain: 400,
+    light: { highlights: -16, shadows: 16, contrast: -4 },
+    color: { temperature: 18, vibrance: 12 },
+    fx: {
+      fade: { on: true, amount: 18 },
+      glow: { on: true, strength: 18, softness: 60 },
+      vignette: { on: true, intensity: 22, midpoint: 54, feather: 62 },
+    },
+    pro: {
+      retroShift: 'kodachrome_drift',
+      retroShiftIntensity: 36,
+      viewfinderStyle: 'slr_split',
+    },
+  },
+  {
+    id: 'kodak_gold_200',
+    name: 'Kodak Gold 200',
+    tagline: 'Sun-soaked golden hour warmth with vibrant nostalgic consumer film punch',
+    badge: 'G200',
+    category: 'film',
+    specs: ['Golden Warmth', '3:2', 'ISO 200'],
+    mode: 'kodak_gold',
+    styleId: 'ip_warm',
+    wbPreset: 'cloudy',
+    flashMode: 'off',
+    hdrEnabled: false,
+    isoGrain: 200,
+    light: { exposure: 0.1, contrast: 12, highlights: -12 },
+    color: { temperature: 14, vibrance: 16 },
+    fx: {
+      vignette: { on: true, intensity: 22, midpoint: 52, feather: 58 },
+    },
+    pro: {
+      aspectRatio: '3:2',
+      retroShift: 'kodachrome_drift',
+      retroShiftIntensity: 44,
+      viewfinderStyle: 'slr_split',
+    },
+  },
+  {
+    id: 'street_kodachrome',
+    name: "Street Kodachrome '64",
+    tagline: 'Crisp documentary contrast with punchy reds & 3:2 rangefinder gate',
+    badge: 'K64',
+    category: 'film',
+    specs: ['3:2 Gate', 'Sharp +28', 'ISO 100'],
+    mode: 'kodachrome64',
+    styleId: 'ip_rich',
+    wbPreset: 'daylight',
+    flashMode: 'off',
+    hdrEnabled: false,
+    isoGrain: 100,
+    light: { contrast: 18, blacks: -12 },
+    color: { saturation: 6, vibrance: 10 },
+    detail: { sharpness: 28, clarity: 16 },
+    fx: {
+      vignette: { on: true, intensity: 28, midpoint: 50, feather: 54 },
+    },
+    pro: {
+      aspectRatio: '3:2',
+      retroShift: 'kodachrome_drift',
+      retroShiftIntensity: 55,
+      viewfinderStyle: 'rangefinder',
+    },
+  },
+  {
+    id: 'ilford_hp5',
+    name: 'Ilford HP5 Plus',
+    tagline: 'Classic 400-speed photojournalism monochrome with balanced tonal latitude',
+    badge: 'HP5',
+    category: 'portrait',
+    specs: ['Classic B&W', 'Clarity +18', 'ISO 400'],
+    mode: 'noir',
+    styleId: 'ip_dramatic',
+    wbPreset: 'auto',
+    flashMode: 'off',
+    hdrEnabled: false,
+    isoGrain: 400,
+    light: { contrast: 20, shadows: 12, blacks: -10 },
+    detail: { clarity: 18, structure: 14, sharpness: 14 },
+    fx: {
+      fade: { on: true, amount: 12 },
+      vignette: { on: true, intensity: 30, midpoint: 50, feather: 58 },
+    },
+    pro: {
+      retroShift: 'off',
+      viewfinderStyle: 'rangefinder',
+    },
+  },
+  {
+    id: 'noir_trix',
+    name: 'Tri-X Street Noir',
+    tagline: 'High-contrast silver monochrome framed inside a classic 6×6 square',
+    badge: 'TX4',
+    category: 'portrait',
+    specs: ['1:1 6×6', 'Stark B&W', 'ISO 1600'],
+    mode: 'monochrome_film',
+    styleId: 'ip_bw',
+    wbPreset: 'auto',
+    flashMode: 'off',
+    hdrEnabled: false,
+    isoGrain: 1600,
+    light: { contrast: 28, blacks: -18, whites: 12 },
+    detail: { clarity: 24, structure: 18, sharpness: 20 },
+    fx: {
+      vignette: { on: true, intensity: 40, midpoint: 46, feather: 52 },
+    },
+    pro: {
+      aspectRatio: '1:1',
+      viewfinderStyle: 'medium_6x6',
+      retroShift: 'off',
+    },
+  },
+  {
+    id: 'party_disposable',
+    name: '90s Party Flash',
+    tagline: "Hard direct flash disposable punch with '96 quartz date stamp",
+    badge: 'D96',
+    category: 'retro',
+    specs: ['Flash On', "Date '96", 'ISO 800'],
+    mode: 'disposable_cam',
+    styleId: 'px_pop',
+    wbPreset: 'flash',
+    flashMode: 'on',
+    hdrEnabled: false,
+    isoGrain: 800,
+    light: { contrast: 14, blacks: -8 },
+    color: { saturation: 10, vibrance: 14 },
+    fx: {
+      vignette: { on: true, intensity: 34, midpoint: 52, feather: 55 },
+      leaks: { on: true, style: 'warm_corner', motion: 'animated', intensity: 32 },
+    },
+    pro: {
+      retroShift: 'kodachrome_drift',
+      retroShiftIntensity: 48,
+      dateStamp: { on: true, style: 'ymd', color: '#ff6b1a', customDate: '', size: 18, x: 88, y: 92 },
+      viewfinderStyle: 'clean',
+    },
+  },
+  {
+    id: 'polaroid_sx70_dream',
+    name: 'Polaroid SX-70',
+    tagline: 'Instant square print cast with dreamy lifted shadows & soft halation',
+    badge: 'SX70',
+    category: 'retro',
+    specs: ['1:1 Instant', 'Matte Fade', 'ISO 400'],
+    mode: 'polaroid_sx70',
+    styleId: 'px_haze',
+    wbPreset: 'daylight',
+    flashMode: 'off',
+    hdrEnabled: false,
+    isoGrain: 400,
+    light: { exposure: 0.1, contrast: -8, shadows: 16 },
+    fx: {
+      fade: { on: true, amount: 26 },
+      glow: { on: true, strength: 24, softness: 64 },
+      vignette: { on: true, intensity: 28, midpoint: 50, feather: 58 },
+    },
+    pro: {
+      aspectRatio: '1:1',
+      viewfinderStyle: 'medium_6x6',
+      retroShift: 'off',
+    },
+  },
+  {
+    id: 'ccd_digicam_2003',
+    name: 'CCD Digicam 2003',
+    tagline: 'Early-2000s compact digital sensor punch, crisp edge sharpness & timestamp',
+    badge: 'CCD',
+    category: 'retro',
+    specs: ['Digicam', 'Time Stamp', 'ISO 100'],
+    mode: 'ccd_digicam',
+    styleId: 'px_pop',
+    wbPreset: 'auto',
+    flashMode: 'auto',
+    hdrEnabled: false,
+    isoGrain: 100,
+    light: { contrast: 12, highlights: 10 },
+    detail: { sharpness: 24 },
+    fx: {
+      vignette: { on: true, intensity: 18, midpoint: 56, feather: 60 },
+    },
+    pro: {
+      dateStamp: { on: true, style: 'time', color: '#ff6b1a', customDate: '', size: 16, x: 86, y: 92 },
+      viewfinderStyle: 'clean',
+      retroShift: 'off',
+    },
+  },
+  {
+    id: 'vhs_camcorder',
+    name: "VHS '87 Camcorder",
+    tagline: '16:9 analog tape tracking drift, chroma fringe & Handycam HUD',
+    badge: 'V87',
+    category: 'retro',
+    specs: ['16:9', 'OSD HUD', 'VHS Drift'],
+    mode: 'vhs87',
+    styleId: 'standard',
+    wbPreset: 'fluorescent',
+    flashMode: 'off',
+    hdrEnabled: false,
+    isoGrain: 800,
+    light: { contrast: 8, shadows: 10 },
+    fx: {
+      ca: { on: true, amount: 42 },
+      fade: { on: true, amount: 18 },
+      vignette: { on: true, intensity: 30, midpoint: 52, feather: 58 },
+    },
+    pro: {
+      retroShift: 'vhs_magnetics',
+      retroShiftIntensity: 68,
+      camcorderHud: { on: true, style: 'handycam', rec: true, time: true, batt: true, tape: true, margin: 5 },
+      viewfinderStyle: 'super8',
+    },
+  },
+];
+

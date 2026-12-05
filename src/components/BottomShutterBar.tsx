@@ -9,13 +9,14 @@ interface BottomShutterBarProps {
   captureKind: 'photo' | 'video';
   isRecording: boolean;
   captures: CaptureItem[];
-  activePanel: 'none' | 'filters' | 'darkroom' | 'optics';
+  activePanel: 'none' | 'filters' | 'darkroom' | 'optics' | 'presets';
   onSelectDialMode: (mode: CameraDialMode) => void;
   onShutterAction: () => void;
   onOpenGallery: () => void;
   onOpenFilters: () => void;
   onToggleOptics: () => void;
   onToggleDarkroom: () => void;
+  onTogglePresets: () => void;
 }
 
 const DIAL_MODES: { id: CameraDialMode; label: string }[] = [
@@ -36,6 +37,7 @@ export const BottomShutterBar: React.FC<BottomShutterBarProps> = ({
   onOpenFilters,
   onToggleOptics,
   onToggleDarkroom,
+  onTogglePresets,
 }) => {
   const isRedShutter = captureKind === 'video';
   const isMotionShutter = dialMode === 'motion_photo';
@@ -154,8 +156,8 @@ export const BottomShutterBar: React.FC<BottomShutterBarProps> = ({
         </div>
       </div>
 
-      {/* Subtle Secondary Settings Entry Links (Optics · Darkroom) */}
-      <nav aria-label="Secondary Camera Studio Panels" className="flex items-center justify-center gap-6 pt-0.5">
+      {/* Subtle Secondary Settings Entry Links (Optics · Darkroom · Presets) */}
+      <nav aria-label="Secondary Camera Studio Panels" className="flex items-center justify-center gap-5 sm:gap-6 pt-0.5">
         <button
           type="button"
           onClick={onToggleOptics}
@@ -174,6 +176,16 @@ export const BottomShutterBar: React.FC<BottomShutterBarProps> = ({
           }`}
         >
           Darkroom
+        </button>
+        <span className="text-zinc-700 text-[10px]" aria-hidden="true">·</span>
+        <button
+          type="button"
+          onClick={onTogglePresets}
+          className={`text-[10px] font-medium tracking-[0.14em] uppercase transition-colors cursor-pointer whitespace-nowrap py-1 px-1 ${
+            activePanel === 'presets' ? 'text-[#facc15]' : 'text-zinc-500 hover:text-zinc-200'
+          }`}
+        >
+          Presets
         </button>
       </nav>
     </footer>

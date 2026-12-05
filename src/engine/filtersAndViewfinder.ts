@@ -19,9 +19,6 @@ export interface ComputationalBuffers {
   leStart: number;
   leDurationMs: number;
   leFrames: number;
-  leAccR: Float32Array | null;
-  leAccG: Float32Array | null;
-  leAccB: Float32Array | null;
   ltR: Float32Array | null;
   ltG: Float32Array | null;
   ltB: Float32Array | null;
@@ -105,8 +102,6 @@ export function applyCinemaProPreEffects(
   now: number,
   P: ProState,
   comp: ComputationalBuffers,
-  onLongExpComplete: () => void,
-  onLongExpProgress?: (elapsed: number, duration: number, frames: number) => void,
   activeMode?: string
 ) {
   const total = workW * workH;
@@ -360,33 +355,34 @@ export function applyCinemaProPreEffects(
     }
   }
 
-  if (comp.leActive) {
-    if (!comp.leAccR || comp.leAccR.length !== total) {
-      comp.leAccR = new Float32Array(total);
-      comp.leAccG = new Float32Array(total);
-      comp.leAccB = new Float32Array(total);
-      comp.leFrames = 0;
-    }
-    comp.leFrames++;
-    for (let p = 0, i = 0; p < total; p++, i += 4) {
-      comp.leAccR[p] += oData[i];
-      comp.leAccG![p] += oData[i + 1];
-      comp.leAccB![p] += oData[i + 2];
-      oData[i] = comp.leAccR[p] / comp.leFrames;
-      oData[i + 1] = comp.leAccG![p] / comp.leFrames;
-      oData[i + 2] = comp.leAccB![p] / comp.leFrames;
-    }
-
-    const elapsed = now - comp.leStart;
-    if (onLongExpProgress) onLongExpProgress(elapsed, comp.leDurationMs, comp.leFrames);
-    if (P.longExposure.duration !== 'bulb' && elapsed >= comp.leDurationMs) {
-      onLongExpComplete();
-    }
-  }
-
   const quickPortrait = P.focusMode === 'portrait';
   const quickTilt = P.focusMode === 'tilt';
-  const needDepthPass = P.portraitBlur.on || quickPortrait || P.bokeh.on || P.miniature.on || P.tiltShift.on || quickTilt;
+  const needDepthPass =
+    !P.focusStack && (P.portraitBlur.on || quickPortrait || P.bokeh.on || P.miniature.on || P.tiltShift.on || quickTilt);
+
+  if (P.focusStack) {
+    // Deep-field f/16 multi-plane edge & micro-contrast fusion across entire frame
+    const copy = new Uint8ClampedArray(oData);
+    for (let y = 1; y < workH - 1; y++) {
+      const row = y * workW;
+      for (let x = 1; x < workW - 1; x++) {
+        const idx = (row + x) * 4;
+        const lIdx = idx - 4;
+        const rIdx = idx + 4;
+        const uIdx = idx - workW * 4;
+        const dIdx = idx + workW * 4;
+        for (let c = 0; c < 3; c++) {
+          const center = copy[idx + c];
+          const avgN = (copy[lIdx + c] + copy[rIdx + c] + copy[uIdx + c] + copy[dIdx + c]) * 0.25;
+          const lap = center - avgN;
+          // Edge-preserving deep-field boost (limits halo clipping)
+          const boost = Math.max(-28, Math.min(28, lap * 0.85));
+          const val = center + boost;
+          oData[idx + c] = val < 0 ? 0 : val > 255 ? 255 : val;
+        }
+      }
+    }
+  }
 
   if (needDepthPass) {
     const rArr = new Float32Array(total);
@@ -459,6 +455,64 @@ export function applyCinemaProPreEffects(
         oData[i + 1] = g < 0 ? 0 : g > 255 ? 255 : g;
         oData[i + 2] = b < 0 ? 0 : b > 255 ? 255 : b;
       }
+    }
+  }
+}
+
+/**
+ * Multi-plane Laplacian Focus Stack fusion:
+ * Evaluates local high-frequency edge energy across captured focal planes
+ * and softly blends toward the sharpest plane at every pixel.
+ */
+export function fuseFocusStackImageData(
+  planes: Uint8ClampedArray[],
+  w: number,
+  h: number,
+  out: Uint8ClampedArray
+) {
+  if (planes.length === 0) return;
+  if (planes.length === 1) {
+    out.set(planes[0]);
+    return;
+  }
+  const stride = w * 4;
+  for (let y = 0; y < h; y++) {
+    const ym = y > 0 ? y - 1 : 0;
+    const yp = y < h - 1 ? y + 1 : h - 1;
+    for (let x = 0; x < w; x++) {
+      const xm = x > 0 ? x - 1 : 0;
+      const xp = x < w - 1 ? x + 1 : w - 1;
+      const idx = y * stride + x * 4;
+      const iL = y * stride + xm * 4;
+      const iR = y * stride + xp * 4;
+      const iU = ym * stride + x * 4;
+      const iD = yp * stride + x * 4;
+
+      let wSum = 0;
+      let rSum = 0;
+      let gSum = 0;
+      let bSum = 0;
+
+      for (let k = 0; k < planes.length; k++) {
+        const d = planes[k];
+        const lumC = 0.299 * d[idx] + 0.587 * d[idx + 1] + 0.114 * d[idx + 2];
+        const lumL = 0.299 * d[iL] + 0.587 * d[iL + 1] + 0.114 * d[iL + 2];
+        const lumR = 0.299 * d[iR] + 0.587 * d[iR + 1] + 0.114 * d[iR + 2];
+        const lumU = 0.299 * d[iU] + 0.587 * d[iU + 1] + 0.114 * d[iU + 2];
+        const lumD = 0.299 * d[iD] + 0.587 * d[iD + 1] + 0.114 * d[iD + 2];
+        const energy = Math.abs(4 * lumC - lumL - lumR - lumU - lumD);
+        const weight = 1 + energy * energy * 0.04;
+        wSum += weight;
+        rSum += d[idx] * weight;
+        gSum += d[idx + 1] * weight;
+        bSum += d[idx + 2] * weight;
+      }
+
+      const inv = 1 / Math.max(1e-4, wSum);
+      out[idx] = rSum * inv;
+      out[idx + 1] = gSum * inv;
+      out[idx + 2] = bSum * inv;
+      out[idx + 3] = 255;
     }
   }
 }
@@ -638,11 +692,19 @@ export function renderVisualModes(
   h: number,
   mode: string,
   now: number,
-  focusPoint: { x: number; y: number },
-  onHushStep?: (step: number) => void
+  focusPoint: { x: number; y: number }
 ) {
+  if (mode === 'original') {
+    ctx.drawImage(workCanvas, 0, 0, w, h);
+    return;
+  }
+
   const workW = workCanvas.width;
   const workH = workCanvas.height;
+  if (fxCanvas.width !== workW || fxCanvas.height !== workH) {
+    fxCanvas.width = workW;
+    fxCanvas.height = workH;
+  }
   const workCtx = workCanvas.getContext('2d', { willReadFrequently: true });
   const fxCtx = fxCanvas.getContext('2d', { willReadFrequently: true });
   const effCtx = effCanvas.getContext('2d', { willReadFrequently: true });
@@ -1286,7 +1348,6 @@ export function renderVisualModes(
 
   if (mode === 'pixel_hush') {
     const hushStep = Math.floor(now / 125);
-    if (onHushStep) onHushStep(hushStep);
     const pxCols = 76;
     const pxRows = Math.max(44, Math.round(pxCols * (h / w)));
     effCanvas.width = pxCols;
@@ -1470,7 +1531,7 @@ export function renderVisualModes(
     return;
   }
 
-  if (mode === 'lens_blur' || mode === 'selective_blur') {
+  if (mode === 'lens_blur') {
     const src = workCtx.getImageData(0, 0, workW, workH).data;
     const total = workW * workH;
     const rArr = new Float32Array(total);
@@ -1495,7 +1556,7 @@ export function renderVisualModes(
         const u = x / workW;
         const p = y * workW + x;
         const dst = p * 4;
-        const dist = mode === 'selective_blur' ? Math.abs(v - cy) * 1.65 : Math.hypot((u - cx) * aspect, v - cy);
+        const dist = Math.hypot((u - cx) * aspect, v - cy);
         const t = Math.max(0, Math.min(1, (dist - 0.14) / 0.32));
         od[dst] = rArr[p] * (1 - t) + rb[p] * t;
         od[dst + 1] = gArr[p] * (1 - t) + gb[p] * t;
@@ -1555,9 +1616,6 @@ export function renderVisualModes(
           b = (b * 1.04 + 14 + grain * 28) * flick;
           break;
         }
-        case 'original': {
-          break;
-        }
         case 'kodak_gold': {
           const t = lum / 255;
           r = r * 1.14 + 12 + t * 10 + grain * 14;
@@ -1603,8 +1661,7 @@ export function renderVisualModes(
           b = b * 0.92 + 24;
           break;
         }
-        case 'disposable96':
-        case 'disposable_cam': {
+        case 'disposable96': {
           const flash = Math.max(0.45, 1.18 - distCenter * 0.95);
           r = r * 1.04 * flash + grain * 18;
           g = g * 1.08 * flash + 8 + grain * 18;
@@ -1625,12 +1682,6 @@ export function renderVisualModes(
           b = 128 + t * 127;
           break;
         }
-        case 'ccd_digicam': {
-          r = (r - 128) * 1.16 + 130 + grain * 12;
-          g = (g - 128) * 1.16 + 131 + grain * 12;
-          b = (b - 128) * 1.18 + 136 + grain * 14;
-          break;
-        }
         case 'vintage': {
           r = r * 1.08 + 18;
           g = g * 0.98 + 14;
@@ -1644,20 +1695,7 @@ export function renderVisualModes(
           b = ((b - 128) * 1.38 + 134) * vig;
           break;
         }
-        case 'film_x': {
-          r = (r - 128) * 1.24 + 130 + grain * 18;
-          g = (g - 128) * 1.2 + 128 + grain * 16;
-          b = (b - 128) * 1.15 + 124 + grain * 18;
-          break;
-        }
-        case 'warm_analog': {
-          r = r * 1.14 + 10;
-          g = g * 1.04 + 4;
-          b = b * 0.84;
-          break;
-        }
         case 'warmth':
-        case 'golden_warmth':
         case 'vertical_name_script': {
           r = (r * 1.12 + 8 - 128) * 1.08 + 128;
           g = (g * 1.01 + 2 - 128) * 1.05 + 128;
@@ -1708,12 +1746,6 @@ export function renderVisualModes(
           b = b * (1.22 - t * 0.38) + (1 - t) * 24;
           break;
         }
-        case 'black_and_white': {
-          r = lum;
-          g = lum;
-          b = lum;
-          break;
-        }
         case 'noir':
         case 'locked_noir': {
           const vig = Math.max(0.22, 1 - distCenter * 1.05);
@@ -1721,24 +1753,6 @@ export function renderVisualModes(
           r = bw;
           g = bw;
           b = bw;
-          break;
-        }
-        case 'drama': {
-          const c = (lum - 128) * 1.45 + 128;
-          r = lum * 0.35 + ((r - 128) * 1.35 + 128) * 0.65;
-          g = lum * 0.35 + ((g - 128) * 1.35 + 128) * 0.65;
-          b = lum * 0.35 + ((b - 128) * 1.35 + 128) * 0.65;
-          if (c < 40) {
-            r *= 0.85;
-            g *= 0.85;
-            b *= 0.9;
-          }
-          break;
-        }
-        case 'clean_bright': {
-          r = r * 1.12 + 16;
-          g = g * 1.12 + 16;
-          b = b * 1.12 + 18;
           break;
         }
         case 'colour_grading': {
@@ -1770,25 +1784,11 @@ export function renderVisualModes(
           b += dL;
           break;
         }
-        case 'halation': {
-          if (lum > 185) {
-            r += (lum - 185) * 0.85;
-            g += (lum - 185) * 0.22;
-          }
-          break;
-        }
         case 'vignette': {
           const vig = Math.max(0.12, 1 - Math.pow(distCenter * 1.32, 2));
           r *= vig;
           g *= vig;
           b *= vig;
-          break;
-        }
-        case 'grunge': {
-          const scratch = Math.abs(Math.sin(x * 0.37 + Math.cos(y * 0.13) * 4)) > 0.985 ? -45 : 0;
-          r = r * 0.92 + 12 + grain * 34 + scratch;
-          g = g * 0.9 + 10 + grain * 34 + scratch;
-          b = b * 0.82 + 6 + grain * 30 + scratch;
           break;
         }
         case 'dreamy_glow': {
@@ -1849,13 +1849,6 @@ export function renderVisualModes(
           }
           break;
         }
-        case 'life_cinematic':
-        case 'life_now': {
-          r = r * 0.96 + 14;
-          g = g * 0.98 + 15;
-          b = b * 1.02 + 18;
-          break;
-        }
         default:
           break;
       }
@@ -1878,27 +1871,11 @@ export function renderVisualModes(
     ctx.fillStyle = '#e89b3c';
     ctx.font = `bold ${Math.max(11, Math.round(h * 0.026))}px "IBM Plex Mono", monospace`;
     ctx.fillText('PLAY   SP   0:14:22', w * 0.04, barH + 22);
-  } else if (mode === 'camcorder_rec') {
-    ctx.fillStyle = '#d94336';
-    ctx.beginPath();
-    ctx.arc(w * 0.06, h * 0.07, 6, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#f8fafc';
-    ctx.font = `bold ${Math.max(12, Math.round(h * 0.028))}px "IBM Plex Mono", monospace`;
-    ctx.fillText('HI8', w * 0.085, h * 0.082);
-    ctx.fillText('TC 00:04:18:09', w * 0.045, h * 0.94);
   } else if (mode === 'locked_noir') {
     ctx.fillStyle = '#d94336';
     ctx.font = `900 ${Math.max(22, Math.round(w * 0.09))}px Impact, sans-serif`;
     ctx.textAlign = 'center';
     ctx.fillText('LOCKED.', w * 0.5, h * 0.88);
-    ctx.textAlign = 'left';
-  } else if (mode === 'life_cinematic' || mode === 'life_now') {
-    const txt = mode === 'life_cinematic' ? 'LIFE IN CINEMATIC' : `life at ${new Date().toTimeString().slice(0, 5)}`;
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
-    ctx.font = `italic ${Math.max(14, Math.round(w * 0.042))}px Georgia, serif`;
-    ctx.textAlign = 'center';
-    ctx.fillText(txt, w * 0.5, h * 0.86);
     ctx.textAlign = 'left';
   } else if (mode === 'polaroid79' || mode === 'polaroid_sx70') {
     const b = Math.round(w * 0.045);
@@ -1907,14 +1884,6 @@ export function renderVisualModes(
     ctx.strokeRect(0, 0, w, h);
     ctx.fillStyle = mode === 'polaroid_sx70' ? '#ece8dd' : '#f4f1ea';
     ctx.fillRect(0, h - Math.round(h * 0.13), w, Math.round(h * 0.13));
-  } else if (mode === 'frames') {
-    const b = Math.max(10, Math.round(w * 0.03));
-    ctx.strokeStyle = '#f4efe6';
-    ctx.lineWidth = b * 2;
-    ctx.strokeRect(0, 0, w, h);
-    ctx.strokeStyle = '#141311';
-    ctx.lineWidth = 2;
-    ctx.strokeRect(b, b, w - b * 2, h - b * 2);
   } else if (mode === 'text_effects') {
     ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
     ctx.font = `700 ${Math.max(16, Math.round(w * 0.048))}px "Archivo", sans-serif`;
@@ -2645,110 +2614,5 @@ export function renderAnalogViewfinderAndGuides(
   }
 
   ctx.restore();
-}
-
-export interface CustomFilterRenderOptions {
-  date?: Date;
-  timeText?: string;
-  dateText?: string;
-  caption?: string;
-  tagText?: string;
-  dayText?: string;
-  topText?: string;
-  bottomText?: string;
-  topEmojis?: string;
-  centerLabel?: string;
-  captionText?: string;
-  labelText?: string;
-  amount?: number;
-  strength?: number;
-  steps?: number;
-  blurStrength?: number;
-  lift?: number;
-}
-
-function runSingleFilter(
-  modeKey: string,
-  ctx: CanvasRenderingContext2D,
-  srcCanvas: HTMLCanvasElement
-) {
-  const fxCanvas = document.createElement('canvas');
-  fxCanvas.width = srcCanvas.width;
-  fxCanvas.height = srcCanvas.height;
-  const effCanvas = document.createElement('canvas');
-  effCanvas.width = srcCanvas.width;
-  effCanvas.height = srcCanvas.height;
-  renderVisualModes(
-    ctx,
-    srcCanvas,
-    fxCanvas,
-    effCanvas,
-    ctx.canvas.width || srcCanvas.width,
-    ctx.canvas.height || srcCanvas.height,
-    modeKey,
-    performance.now(),
-    { x: 0.5, y: 0.5 }
-  );
-}
-
-export const applyDreamyPastelHaze = (ctx: CanvasRenderingContext2D, srcCanvas: HTMLCanvasElement) =>
-  runSingleFilter('dreamy_pastel_haze', ctx, srcCanvas);
-export const applyNeonShiftStamp = (ctx: CanvasRenderingContext2D, srcCanvas: HTMLCanvasElement) =>
-  runSingleFilter('neon_shift_stamp', ctx, srcCanvas);
-export const applyGoldenWarmth = (ctx: CanvasRenderingContext2D, srcCanvas: HTMLCanvasElement) =>
-  runSingleFilter('golden_warmth', ctx, srcCanvas);
-export const applyRoundedLifeAtCard = (ctx: CanvasRenderingContext2D, srcCanvas: HTMLCanvasElement) =>
-  runSingleFilter('rounded_life_at_card', ctx, srcCanvas);
-export const applyVerticalNameAndScript = (ctx: CanvasRenderingContext2D, srcCanvas: HTMLCanvasElement) =>
-  runSingleFilter('vertical_name_script', ctx, srcCanvas);
-export const applyGrungeFrameStamp = (ctx: CanvasRenderingContext2D, srcCanvas: HTMLCanvasElement) =>
-  runSingleFilter('grunge_frame_stamp', ctx, srcCanvas);
-export const applyRadialZoomBlur = (ctx: CanvasRenderingContext2D, srcCanvas: HTMLCanvasElement) =>
-  runSingleFilter('radial_zoom_blur', ctx, srcCanvas);
-export const applyRoundedPortraitTime = (ctx: CanvasRenderingContext2D, srcCanvas: HTMLCanvasElement) =>
-  runSingleFilter('rounded_portrait_time', ctx, srcCanvas);
-export const applyRadialVignetteBlur = (ctx: CanvasRenderingContext2D, srcCanvas: HTMLCanvasElement) =>
-  runSingleFilter('radial_vignette_blur', ctx, srcCanvas);
-export const applyTornMonoStrip = (ctx: CanvasRenderingContext2D, srcCanvas: HTMLCanvasElement) =>
-  runSingleFilter('torn_mono_strip', ctx, srcCanvas);
-export const applyLockscreenOverlay = (ctx: CanvasRenderingContext2D, srcCanvas: HTMLCanvasElement) =>
-  runSingleFilter('lockscreen_overlay', ctx, srcCanvas);
-export const applyWarmMatteFilm = (ctx: CanvasRenderingContext2D, srcCanvas: HTMLCanvasElement) =>
-  runSingleFilter('warm_matte_film', ctx, srcCanvas);
-export const applySoftGrainTimeFeel = (ctx: CanvasRenderingContext2D, srcCanvas: HTMLCanvasElement) =>
-  runSingleFilter('soft_grain_time_feel', ctx, srcCanvas);
-export const applyShutterDrag = (ctx: CanvasRenderingContext2D, srcCanvas: HTMLCanvasElement) =>
-  runSingleFilter('shutter_drag', ctx, srcCanvas);
-
-export const FILTERS = {
-  dreamy_pastel_haze: applyDreamyPastelHaze,
-  neon_shift_stamp: applyNeonShiftStamp,
-  golden_warmth: applyGoldenWarmth,
-  rounded_life_at_card: applyRoundedLifeAtCard,
-  vertical_name_script: applyVerticalNameAndScript,
-  grunge_frame_stamp: applyGrungeFrameStamp,
-  radial_zoom_blur: applyRadialZoomBlur,
-  rounded_portrait_time: applyRoundedPortraitTime,
-  radial_vignette_blur: applyRadialVignetteBlur,
-  torn_mono_strip: applyTornMonoStrip,
-  lockscreen_overlay: applyLockscreenOverlay,
-  warm_matte_film: applyWarmMatteFilm,
-  soft_grain_time_feel: applySoftGrainTimeFeel,
-  shutter_drag: applyShutterDrag,
-} as const;
-
-export function renderFilter(
-  filterKey: keyof typeof FILTERS | string,
-  outCanvas: HTMLCanvasElement,
-  srcCanvas: HTMLCanvasElement
-) {
-  const ctx = outCanvas.getContext('2d');
-  if (!ctx) return;
-  const fn = FILTERS[filterKey as keyof typeof FILTERS];
-  if (!fn) {
-    ctx.drawImage(srcCanvas, 0, 0, outCanvas.width, outCanvas.height);
-    return;
-  }
-  fn(ctx, srcCanvas);
 }
 

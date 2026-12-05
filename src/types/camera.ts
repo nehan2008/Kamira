@@ -66,23 +66,18 @@ export const FILTER_CATALOG: FilterDefinition[] = [
   { id: 'polaroid79', label: "Polaroid '79", category: 'polaroid', tags: ['polaroid', 'film', 'retro', 'warm'], code: 'P79' },
   { id: 'polaroid_sx70', label: 'Polaroid SX-70', category: 'polaroid', tags: ['polaroid', 'film', 'vintage', 'cool'], code: 'SX70' },
   { id: 'disposable96', label: "Disposable '96", category: 'film', tags: ['film', 'retro', 'vintage'], code: 'D96' },
-  { id: 'warm_analog', label: 'Warm Analog', category: 'warm', tags: ['film', 'warm', 'vintage'], code: 'WA' },
   { id: 'vintage', label: 'Vintage Stock', category: 'vintage', tags: ['vintage', 'film', 'retro'], code: 'VNT' },
   { id: 'warm_matte_film', label: 'Warm Matte Film', category: 'film', tags: ['film', 'warm', 'vintage'], code: 'WMF' },
   { id: 'soft_grain_time_feel', label: 'Soft Grain Feel', category: 'film', tags: ['film', 'vintage', 'retro'], code: 'SGF' },
   { id: 'lomo', label: 'Lomo LC-A', category: 'film', tags: ['film', 'retro', 'vintage'], code: 'LMO' },
-  { id: 'disposable_cam', label: 'Disposable Flash', category: 'film', tags: ['film', 'retro'], code: 'FLS' },
-  { id: 'film_x', label: 'Film X', category: 'film', tags: ['film', 'kodak'], code: 'FLX' },
   { id: 'film_grain', label: '35mm Grain', category: 'film', tags: ['film', 'vintage'], code: 'GRN' },
   { id: 'light_leaks', label: 'Light Leaks', category: 'film', tags: ['film', 'warm', 'retro'], code: 'LLK' },
   { id: 'monochrome_film', label: 'Kodak Tri-X 400', category: 'bw', tags: ['bw', 'kodak', 'film'], code: 'TX4' },
-  { id: 'ccd_digicam', label: 'CCD Digicam', category: 'retro', tags: ['retro', 'cool', 'vintage'], code: 'CCD' },
 
   // Vintage, VHS & Retro Electronics
   { id: 'vhs87', label: "VHS '87 Tracking", category: 'vhs', tags: ['vhs', 'retro', 'vintage'], code: 'V87' },
   { id: 'vhs_hifi', label: 'VHS Hi-Fi', category: 'vhs', tags: ['vhs', 'retro', 'cool'], code: 'HFI' },
   { id: 'vhs_wide', label: 'VHS Widescreen', category: 'vhs', tags: ['vhs', 'cinematic', 'retro'], code: 'VWS' },
-  { id: 'camcorder_rec', label: 'Camcorder Hi8', category: 'vhs', tags: ['vhs', 'retro', 'vintage'], code: 'HI8' },
   { id: 'crt_cam', label: 'CRT Tube', category: 'vintage', tags: ['vintage', 'vhs', 'retro', 'cool'], code: 'CRT' },
   { id: 'blueprint82', label: "Blueprint '82", category: 'cool', tags: ['cool', 'vintage', 'artistic'], code: 'BLU' },
   { id: 'cyberpunk', label: 'Neon Shift', category: 'cool', tags: ['cool', 'artistic'], code: 'CYB' },
@@ -96,20 +91,14 @@ export const FILTER_CATALOG: FilterDefinition[] = [
   { id: 'noir', label: 'Silver Noir', category: 'bw', tags: ['bw', 'cinematic', 'vintage'], code: 'NOR' },
   { id: 'locked_noir', label: 'LOCKED. Noir', category: 'bw', tags: ['bw', 'cinematic'], code: 'LCK' },
   { id: 'torn_mono_strip', label: 'Torn Mono Strip', category: 'bw', tags: ['bw', 'artistic', 'retro'], code: 'TMS' },
-  { id: 'black_and_white', label: 'Classic B&W', category: 'bw', tags: ['bw', 'cinematic'], code: 'B&W' },
-  { id: 'drama', label: 'Drama Contrast', category: 'cinematic', tags: ['cinematic'], code: 'DRM' },
-  { id: 'clean_bright', label: 'Clean & Bright', category: 'cinematic', tags: ['cinematic', 'cool'], code: 'CLN' },
   { id: 'warmth', label: 'Golden Warmth', category: 'warm', tags: ['warm', 'cinematic'], code: 'WRM' },
   { id: 'colour_grading', label: 'Cinema Grade', category: 'cinematic', tags: ['cinematic', 'cool'], code: 'GRD' },
   { id: 'split_toning', label: 'Split Tone', category: 'cinematic', tags: ['cinematic', 'warm', 'cool'], code: 'SPL' },
   { id: 'hdr_effect', label: 'HDR Tone', category: 'cinematic', tags: ['cinematic'], code: 'HDR' },
   { id: 'tonal_contrast', label: 'Tonal Punch', category: 'cinematic', tags: ['cinematic'], code: 'TON' },
-  { id: 'halation', label: 'Cine Halation', category: 'cinematic', tags: ['cinematic', 'film', 'warm'], code: 'HAL' },
   { id: 'vignette', label: 'Optical Vignette', category: 'cinematic', tags: ['cinematic', 'vintage'], code: 'VIG' },
   { id: 'radial_zoom_blur', label: 'Radial Zoom Blur', category: 'cinematic', tags: ['cinematic', 'artistic', 'retro'], code: 'RZB' },
   { id: 'radial_vignette_blur', label: 'Vignette Zoom', category: 'cinematic', tags: ['cinematic', 'vintage', 'artistic'], code: 'RVB' },
-  { id: 'life_cinematic', label: 'Life in Cinematic', category: 'cinematic', tags: ['cinematic', 'retro'], code: 'LIF' },
-  { id: 'life_now', label: 'Life Timestamp', category: 'cinematic', tags: ['cinematic', 'retro'], code: 'NOW' },
 
   // ASCII, Braille & Pixel
   { id: 'mono', label: 'Mono ASCII', category: 'bw', tags: ['bw', 'retro', 'artistic'], code: 'ASC' },
@@ -135,11 +124,8 @@ export const FILTER_CATALOG: FilterDefinition[] = [
   { id: 'watercolor', label: 'Watercolor', category: 'artistic', tags: ['artistic', 'warm'], code: 'WTR' },
   { id: 'comic_book', label: 'Comic Ink', category: 'artistic', tags: ['artistic', 'retro'], code: 'CMK' },
   { id: 'double_exposure', label: 'Double Exposure', category: 'artistic', tags: ['artistic', 'film'], code: 'DBL' },
-  { id: 'grunge', label: 'Scratch & Grunge', category: 'vintage', tags: ['vintage', 'artistic', 'warm'], code: 'GRG' },
   { id: 'dreamy_glow', label: 'Dreamy Glow', category: 'artistic', tags: ['artistic', 'warm'], code: 'GLW' },
   { id: 'lens_blur', label: 'Lens Blur', category: 'artistic', tags: ['artistic', 'cinematic'], code: 'LNS' },
-  { id: 'selective_blur', label: 'Selective Focus', category: 'artistic', tags: ['artistic', 'cinematic'], code: 'SEL' },
-  { id: 'frames', label: 'Border Frame', category: 'artistic', tags: ['artistic', 'polaroid'], code: 'FRM' },
   { id: 'text_effects', label: 'Editorial Stamp', category: 'artistic', tags: ['artistic', 'film'], code: 'TXT' },
 ];
 
@@ -234,6 +220,95 @@ export interface FxState {
   halation: { on: boolean; intensity: number; spread: number };
 }
 
+export type ShutterSpeedId =
+  | 'auto'
+  | '1/1000'
+  | '1/250'
+  | '1/60'
+  | '1/15'
+  | '1/4'
+  | '1'
+  | '2'
+  | '5'
+  | '10'
+  | 'bulb';
+
+export type LongExposureBlendMode = 'balanced' | 'motion_blur' | 'light_trails';
+
+export type ExposureCaptureMethod =
+  | 'auto'
+  | 'hardware'
+  | 'computational'
+  | 'hybrid'
+  | 'hardware_unsupported_auto';
+
+export interface ShutterSpeedOption {
+  id: ShutterSpeedId;
+  label: string;
+  shortLabel: string;
+  seconds: number | null;
+  isSlowShutter: boolean;
+  description: string;
+}
+
+export const SHUTTER_SPEEDS: ShutterSpeedOption[] = [
+  { id: 'auto', label: 'Auto', shortLabel: 'AUTO', seconds: null, isSlowShutter: false, description: 'Normal camera shutter' },
+  { id: '1/1000', label: '1/1000s', shortLabel: '1/1000', seconds: 0.001, isSlowShutter: false, description: 'Freezes fast motion (HW sensor)' },
+  { id: '1/250', label: '1/250s', shortLabel: '1/250', seconds: 0.004, isSlowShutter: false, description: 'Crisp handheld (HW sensor)' },
+  { id: '1/60', label: '1/60s', shortLabel: '1/60', seconds: 1 / 60, isSlowShutter: false, description: 'Standard shutter (HW sensor)' },
+  { id: '1/15', label: '1/15s', shortLabel: '1/15', seconds: 1 / 15, isSlowShutter: true, description: 'Slower shutter · light blur' },
+  { id: '1/4', label: '1/4s', shortLabel: '1/4', seconds: 0.25, isSlowShutter: true, description: 'Handheld shutter drag blur' },
+  { id: '1', label: '1s', shortLabel: '1s', seconds: 1, isSlowShutter: true, description: 'Long exposure motion blur' },
+  { id: '2', label: '2s', shortLabel: '2s', seconds: 2, isSlowShutter: true, description: 'Long exposure · trails & water' },
+  { id: '5', label: '5s', shortLabel: '5s', seconds: 5, isSlowShutter: true, description: 'Extended long exposure' },
+  { id: '10', label: '10s', shortLabel: '10s', seconds: 10, isSlowShutter: true, description: 'Very long exposure · night trails' },
+  { id: 'bulb', label: 'Bulb', shortLabel: 'BULB', seconds: null, isSlowShutter: true, description: 'Manual start & stop shutter' },
+];
+
+export interface CameraExposureCapabilities {
+  probed: boolean;
+  sourceType: 'demo' | 'image' | 'webcam';
+  exposureModeSupported: boolean;
+  supportedExposureModes: string[];
+  exposureTimeSupported: boolean;
+  minExposureUs: number;
+  maxExposureUs: number;
+  stepExposureUs: number;
+  currentExposureMode: string | null;
+  currentExposureUs: number | null;
+  imageCaptureSupported: boolean;
+  takePhotoSupported: boolean;
+  photoCapabilitiesSummary: string;
+}
+
+export interface CaptureExposureMeta {
+  shutterLabel: string;
+  shutterSec: number | null;
+  method: ExposureCaptureMethod;
+  methodLabel: string;
+  framesAccumulated?: number;
+  alignedFrames?: number;
+  iso: number;
+  ev: number;
+  hardwareExposureAppliedUs?: number | null;
+}
+
+export type CameraDialMode = 'timelapse' | 'slomo' | 'video' | 'photo' | 'motion_photo' | 'pano';
+
+export interface CinemaVideoState {
+  fps: 24 | 25 | 30 | 60;
+  shutterAngle: 90 | 180 | 270 | 360;
+  showHistogram: boolean;
+  focusPeaking: boolean;
+  peakingColor: 'yellow' | 'green' | 'cyan' | 'red';
+  zebras: boolean;
+  zebraThreshold: 70 | 85 | 95;
+  recordAudio: boolean;
+  bitrateMbps: 4 | 8 | 16;
+  timelapseIntervalSec: 0.5 | 1 | 2 | 5 | 10;
+  slomoSpeed: 0.5 | 0.25;
+}
+
 export interface ProState {
   viewfinderStyle: ViewfinderStyle;
   retroShift: RetroShiftProfile;
@@ -259,12 +334,17 @@ export interface ProState {
   bokeh: { on: boolean; shape: string; intensity: number; size: number; softness: number };
   miniature: { on: boolean; orient: 'horizontal' | 'vertical'; pos: number; width: number; blur: number; softness: number };
   tiltShift: { on: boolean; mode: 'linear' | 'radial'; x: number; y: number; area: number; trans: number; blur: number };
+  focusStack: boolean;
 
   kaleidoscope: { on: boolean; segments: number; rotation: number; cx: number; cy: number };
   mirror: { on: boolean; mode: string; x: number; y: number };
   rgbSplit: { on: boolean; dist: number; angle: number; intensity: number };
   motionTrails: { on: boolean; length: number; intensity: number };
-  longExposure: { duration: string };
+  longExposure: {
+    duration: ShutterSpeedId | string;
+    blendMode: LongExposureBlendMode;
+    alignFrames: boolean;
+  };
   lightTrails: { on: boolean; length: number; threshold: number; brightness: number };
   filmBurn: { on: boolean; style: string; pos: string; opacity: number };
 
@@ -286,14 +366,10 @@ export interface ProState {
     boxColor: string;
   };
 
-  motionPhoto: boolean;
+  cinemaVideo: CinemaVideoState;
+
+  retinaFlashIntensity: number;
   timerSec: number;
-  customTimerSec: number;
-  timerBeep: boolean;
-  timerVibe: boolean;
-  intervalOn: boolean;
-  intervalSec: number;
-  intervalCount: number;
 }
 
 export interface CaptureItem {
@@ -305,20 +381,49 @@ export interface CaptureItem {
   isMotion: boolean;
   filmCode: string;
   caption?: string;
+  exposureMeta?: CaptureExposureMeta;
+  playbackRate?: number;
+  videoModeTag?: 'VIDEO' | 'SLO-MO' | 'TIME-LAPSE';
+  isPano?: boolean;
 }
 
-export interface GeminiFilmRecipe {
-  stockTitle: string;
-  lightDiagnosis: string;
-  mode: string;
-  retroShift: RetroShiftProfile;
-  exposureEv: number;
-  contrast: number;
-  temperature: number;
-  grainIso: number;
-  halation: number;
-  vignette: number;
-  captionNote: string;
+export function createDefaultCinemaVideoState(): CinemaVideoState {
+  return {
+    fps: 24,
+    shutterAngle: 180,
+    showHistogram: true,
+    focusPeaking: false,
+    peakingColor: 'yellow',
+    zebras: false,
+    zebraThreshold: 95,
+    recordAudio: true,
+    bitrateMbps: 8,
+    timelapseIntervalSec: 1,
+    slomoSpeed: 0.5,
+  };
+}
+
+export function createDefaultCameraExposureCapabilities(
+  sourceType: 'demo' | 'image' | 'webcam' = 'demo'
+): CameraExposureCapabilities {
+  return {
+    probed: sourceType !== 'webcam',
+    sourceType,
+    exposureModeSupported: false,
+    supportedExposureModes: [],
+    exposureTimeSupported: false,
+    minExposureUs: 0,
+    maxExposureUs: 0,
+    stepExposureUs: 0,
+    currentExposureMode: null,
+    currentExposureUs: null,
+    imageCaptureSupported: false,
+    takePhotoSupported: false,
+    photoCapabilitiesSummary:
+      sourceType === 'webcam'
+        ? 'Inspecting camera exposure capabilities...'
+        : 'Static/demo source — slow shutters use computational frame integration',
+  };
 }
 
 export function createDefaultLightState(): LightState {
@@ -389,12 +494,13 @@ export function createDefaultProState(): ProState {
     bokeh: { on: false, shape: 'circle', intensity: 65, size: 18, softness: 45 },
     miniature: { on: false, orient: 'horizontal', pos: 50, width: 24, blur: 65, softness: 45 },
     tiltShift: { on: false, mode: 'linear', x: 50, y: 50, area: 30, trans: 45, blur: 60 },
+    focusStack: false,
 
     kaleidoscope: { on: false, segments: 8, rotation: 0, cx: 50, cy: 50 },
     mirror: { on: false, mode: 'horizontal', x: 50, y: 50 },
     rgbSplit: { on: false, dist: 14, angle: 0, intensity: 85 },
     motionTrails: { on: false, length: 78, intensity: 70 },
-    longExposure: { duration: '2' },
+    longExposure: { duration: 'auto', blendMode: 'balanced', alignFrames: true },
     lightTrails: { on: false, length: 88, threshold: 155, brightness: 85 },
     filmBurn: { on: false, style: 'orange', pos: 'left', opacity: 65 },
 
@@ -416,14 +522,10 @@ export function createDefaultProState(): ProState {
       boxColor: '#11100e',
     },
 
-    motionPhoto: true,
+    cinemaVideo: createDefaultCinemaVideoState(),
+
+    retinaFlashIntensity: 75,
     timerSec: 0,
-    customTimerSec: 0,
-    timerBeep: true,
-    timerVibe: true,
-    intervalOn: false,
-    intervalSec: 2,
-    intervalCount: 4,
   };
 }
 
@@ -531,14 +633,14 @@ export const CAMERA_PRESETS: CameraPresetDefinition[] = [
     badge: 'BLC',
     category: 'night',
     specs: ['Muted Color', 'High Contrast', 'ISO 800'],
-    mode: 'drama',
+    mode: 'original',
     styleId: 'ip_dramatic',
     wbPreset: 'auto',
     flashMode: 'off',
     hdrEnabled: false,
     isoGrain: 800,
-    light: { contrast: 24, highlights: -16, blacks: -16 },
-    color: { saturation: -34, vibrance: -10 },
+    light: { contrast: 32, highlights: -16, blacks: -18 },
+    color: { saturation: -46, vibrance: -12 },
     detail: { clarity: 22, sharpness: 16 },
     fx: {
       vignette: { on: true, intensity: 42, midpoint: 46, feather: 54 },
@@ -555,14 +657,14 @@ export const CAMERA_PRESETS: CameraPresetDefinition[] = [
     badge: 'CC',
     category: 'film',
     specs: ['Documentary', 'Muted Sat', 'ISO 400'],
-    mode: 'warm_analog',
+    mode: 'original',
     styleId: 'ip_rich',
     wbPreset: 'daylight',
     flashMode: 'off',
     hdrEnabled: false,
     isoGrain: 400,
     light: { contrast: 14, highlights: -18, shadows: -10 },
-    color: { saturation: -14, vibrance: 10 },
+    color: { temperature: 8, saturation: -14, vibrance: 10 },
     detail: { clarity: 10 },
     fx: {
       vignette: { on: true, intensity: 24, midpoint: 54, feather: 60 },
@@ -705,7 +807,7 @@ export const CAMERA_PRESETS: CameraPresetDefinition[] = [
     badge: 'D96',
     category: 'retro',
     specs: ['Flash On', "Date '96", 'ISO 800'],
-    mode: 'disposable_cam',
+    mode: 'disposable96',
     styleId: 'px_pop',
     wbPreset: 'flash',
     flashMode: 'on',
@@ -756,14 +858,15 @@ export const CAMERA_PRESETS: CameraPresetDefinition[] = [
     badge: 'CCD',
     category: 'retro',
     specs: ['Digicam', 'Time Stamp', 'ISO 100'],
-    mode: 'ccd_digicam',
+    mode: 'original',
     styleId: 'px_pop',
     wbPreset: 'auto',
     flashMode: 'auto',
     hdrEnabled: false,
     isoGrain: 100,
-    light: { contrast: 12, highlights: 10 },
-    detail: { sharpness: 24 },
+    light: { contrast: 18, highlights: 12 },
+    color: { temperature: -6, vibrance: 10 },
+    detail: { sharpness: 26 },
     fx: {
       vignette: { on: true, intensity: 18, midpoint: 56, feather: 60 },
     },
@@ -798,6 +901,99 @@ export const CAMERA_PRESETS: CameraPresetDefinition[] = [
       camcorderHud: { on: true, style: 'handycam', rec: true, time: true, batt: true, tape: true, margin: 5 },
       viewfinderStyle: 'super8',
     },
+  },
+];
+
+export type UniqueEffectId =
+  | 'tilt_miniature'
+  | 'tilt_radial'
+  | 'focus_stack'
+  | 'motion_trails'
+  | 'light_trails'
+  | 'prism_split'
+  | 'fisheye_lens'
+  | 'star_bokeh'
+  | 'kaleidoscope_prism'
+  | 'mirror_quad';
+
+export interface UniqueEffectDefinition {
+  id: UniqueEffectId;
+  name: string;
+  tagline: string;
+  badge: string;
+  specs: string[];
+}
+
+export const UNIQUE_EFFECTS: UniqueEffectDefinition[] = [
+  {
+    id: 'tilt_miniature',
+    name: 'Tilt-Shift Miniature',
+    tagline: 'Linear shallow-plane blur that turns scenes into miniature scale models; tap preview to move focal slice',
+    badge: 'TILT',
+    specs: ['Tilt Plane', 'Toy Color', 'Baked Save'],
+  },
+  {
+    id: 'tilt_radial',
+    name: 'Radial Tilt Focus',
+    tagline: 'Circular optical sweet-spot anchored to your tap-to-focus point with creamy radial edge falloff',
+    badge: 'RAD',
+    specs: ['Radial Blur', 'Tap Anchor', 'Baked Save'],
+  },
+  {
+    id: 'focus_stack',
+    name: 'Focus Stacking',
+    tagline: 'Captures & fuses 3 focal planes with Laplacian edge maximization for tack-sharp front-to-back depth',
+    badge: 'STACK',
+    specs: ['3-Plane', 'Deep f/16', 'Auto Fuse'],
+  },
+  {
+    id: 'motion_trails',
+    name: 'Motion Trails',
+    tagline: 'Live directional shutter-drag ghosts while keeping stationary subjects crisp on capture',
+    badge: 'MTRL',
+    specs: ['Ghost Trail', 'Live Blend', 'Baked Save'],
+  },
+  {
+    id: 'light_trails',
+    name: 'Light Trails',
+    tagline: 'Peak-luminance light painting accumulator for headlights, neon & sparklers straight in camera',
+    badge: 'LTRL',
+    specs: ['Peak Hold', 'Light Paint', 'Baked Save'],
+  },
+  {
+    id: 'prism_split',
+    name: 'Prism RGB Split',
+    tagline: 'Optical glass prism channel refraction separating red & cyan fringes across edges',
+    badge: 'PRSM',
+    specs: ['Chromatic', '22° Angle', 'Baked Save'],
+  },
+  {
+    id: 'fisheye_lens',
+    name: 'Fisheye 8mm Lens',
+    tagline: 'Ultra-wide barrel distortion curved straight out of the camera shutter',
+    badge: '8MM',
+    specs: ['Barrel Warp', 'Wide FOV', 'Baked Save'],
+  },
+  {
+    id: 'star_bokeh',
+    name: 'Starburst Bokeh',
+    tagline: 'Subject-masked f/1.4 background separation paired with sculpted starburst specular highlights',
+    badge: 'STAR',
+    specs: ['Depth Mask', 'Star Bokeh', 'Baked Save'],
+  },
+  {
+    id: 'kaleidoscope_prism',
+    name: 'Kaleidoscope Prism',
+    tagline: '8-facet optical kaleidoscope mirror prism baked directly into saved photographs',
+    badge: 'KLD',
+    specs: ['8-Facet', 'Symmetry', 'Baked Save'],
+  },
+  {
+    id: 'mirror_quad',
+    name: 'Quad Mirror Prism',
+    tagline: 'Four-way architectural reflection lens effect captured live without editing',
+    badge: 'QUAD',
+    specs: ['4-Way', 'Reflection', 'Baked Save'],
   },
 ];
 

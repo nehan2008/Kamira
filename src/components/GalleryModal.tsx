@@ -1,12 +1,12 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Download, Film, Pause, Play, X } from 'lucide-react';
-import { CaptureItem } from '../types/camera';
+import { CaptureExposureMeta, CaptureItem } from '../types/camera';
 
 interface GalleryModalProps {
   open: boolean;
   captures: CaptureItem[];
   onClose: () => void;
-  onDownloadAsset: (url: string, filename: string) => void;
+  onDownloadAsset: (url: string, filename: string, exposureMeta?: CaptureExposureMeta) => void;
   onExportMotionStrip: (item: CaptureItem) => void;
 }
 
@@ -20,14 +20,28 @@ export const GalleryModal: React.FC<GalleryModalProps> = ({
   const [activeIdx, setActiveIdx] = useState(0);
   const [frameIdx, setFrameIdx] = useState(0);
   const [playing, setPlaying] = useState(true);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
 
-  const item = captures[activeIdx] || null;
+  const safeIdx = Math.min(activeIdx, Math.max(0, captures.length - 1));
+  const item = captures[safeIdx] || null;
+
+  useEffect(() => {
+    if (open) {
+      setActiveIdx(0);
+    }
+  }, [open]);
 
   useEffect(() => {
     if (!open || !item) return;
     setFrameIdx(Math.max(0, item.frames.length - 1));
     setPlaying(item.isMotion);
-  }, [open, activeIdx, item?.id]);
+  }, [open, safeIdx, item?.id]);
+
+  useEffect(() => {
+    if (videoRef.current && item?.kind === 'video') {
+      videoRef.current.playbackRate = item.playbackRate || 1;
+    }
+  }, [open, activeIdx, item?.id, item?.playbackRate, item?.kind]);
 
   useEffect(() => {
     if (!open || !playing || !item || item.kind === 'video' || item.frames.length <= 1) return;
@@ -64,11 +78,15 @@ export const GalleryModal: React.FC<GalleryModalProps> = ({
             <div className="w-full max-h-[50dvh] bg-black rounded-xl border border-white/8 flex items-center justify-center overflow-hidden">
               {item.kind === 'video' ? (
                 <video
+                  ref={videoRef}
                   src={item.primaryUrl}
                   controls
                   autoPlay
                   loop
                   playsInline
+                  onLoadedMetadata={(e) => {
+                    e.currentTarget.playbackRate = item.playbackRate || 1;
+                  }}
                   className="max-w-full max-h-[50dvh]"
                 />
               ) : (
@@ -82,8 +100,34 @@ export const GalleryModal: React.FC<GalleryModalProps> = ({
 
             <div className="flex flex-wrap items-center justify-between gap-1 text-xs text-zinc-400 font-mono">
               <span>
-                {item.filmCode} · {item.timestamp} {item.kind === 'video' ? '· REEL' : item.isMotion ? `· MOTION (${item.frames.length}f)` : '· STILL'}
+                {item.filmCode} · {item.timestamp}{' '}
+                {item.kind === 'video'
+                  ? `· ${item.videoModeTag || 'REEL'}${item.playbackRate && item.playbackRate < 1 ? ` (${item.playbackRate}×)` : ''}`
+                  : item.isPano
+                  ? '· PANO'
+                  : item.isMotion
+                  ? `· MOTION (${item.frames.length}f)`
+                  : '· STILL'}
               </span>
+              {item.exposureMeta && (
+                <span className="text-[11px] text-zinc-300">
+                  {item.exposureMeta.shutterLabel}
+                  {item.exposureMeta.framesAccumulated && item.exposureMeta.framesAccumulated > 1
+                    ? ` · ${item.exposureMeta.framesAccumulated}f`
+                    : ''}
+                  {' · '}
+                  {item.exposureMeta.method === 'hardware'
+                    ? 'HW'
+                    : item.exposureMeta.method === 'computational'
+                    ? 'COMP'
+                    : item.exposureMeta.method === 'hybrid'
+                    ? 'HW+COMP'
+                    : item.exposureMeta.method === 'hardware_unsupported_auto'
+                    ? 'AUTO (NO HW)'
+                    : 'AUTO'}
+                  {` · ISO ${item.exposureMeta.iso}`}
+                </span>
+              )}
               {item.caption && <span className="text-[#facc15] truncate max-w-full sm:max-w-[220px]">{item.caption}</span>}
             </div>
 
@@ -125,7 +169,8 @@ export const GalleryModal: React.FC<GalleryModalProps> = ({
                       : item.frames[Math.min(frameIdx, item.frames.length - 1)],
                     item.kind === 'video'
                       ? `ascii-cam-reel-${item.id}.webm`
-                      : `ascii-cam-${item.filmCode}-${item.id}.png`
+                      : `ascii-cam-${item.filmCode}-${item.id}.png`,
+                    item.exposureMeta
                   )
                 }
                 className="h-9 px-3.5 rounded-lg bg-[#facc15] hover:bg-yellow-300 text-black text-xs font-semibold flex items-center gap-1.5 cursor-pointer"

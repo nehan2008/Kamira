@@ -30,11 +30,10 @@ function createAiClient() {
 
 const AVAILABLE_MODES = [
   'super8', 'polaroid79', 'disposable96', 'vhs87', 'vhs_hifi', 'vhs_wide',
-  'ccd_digicam', 'vintage', 'lomo', 'disposable_cam', 'film_x', 'warm_analog',
+  'vintage', 'lomo', 'kodak_gold', 'kodak_portra', 'kodachrome64',
   'film_grain', 'light_leaks', 'monochrome_film', 'cinematic_teal_amber',
-  'black_and_white', 'noir', 'drama', 'clean_bright', 'warmth',
-  'colour_grading', 'split_toning', 'hdr_effect', 'tonal_contrast',
-  'halation', 'vignette', 'watercolor', 'comic_book', 'dreamy_glow',
+  'noir', 'warmth', 'colour_grading', 'split_toning', 'hdr_effect',
+  'tonal_contrast', 'vignette', 'watercolor', 'comic_book', 'dreamy_glow',
   'mono', 'phosphor', 'amber', 'invert', 'braille', 'sketch', 'chalkboard',
   'claymation', 'pixel_hush', 'pixel16', 'ps1', 'gameboy', 'dither_noir',
   'cyberpunk', 'blueprint82', 'crt_cam', 'thermal'
@@ -148,7 +147,7 @@ app.post('/api/analyze-scene', async (req, res) => {
 
     const parsed = JSON.parse((response.text ?? '{}').trim());
     if (!AVAILABLE_MODES.includes(parsed.mode)) {
-      parsed.mode = 'warm_analog';
+      parsed.mode = 'kodak_gold';
     }
     if (!RETRO_SHIFT_PROFILES.includes(parsed.retroShift)) {
       parsed.retroShift = 'kodachrome_drift';

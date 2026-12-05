@@ -2,10 +2,15 @@ import React, { useState } from 'react';
 import { Wand2 } from 'lucide-react';
 import {
   ASPECT_RATIOS,
+  CameraExposureCapabilities,
+  LongExposureBlendMode,
   ProState,
   QuickFocusMode,
+  SHUTTER_SPEEDS,
+  ShutterSpeedId,
   ViewfinderStyle,
 } from '../types/camera';
+import { findShutterOption, resolveExposurePlan } from '../engine/longExposure';
 import { FlashMode } from './CameraTopBar';
 import { SwipeBottomSheet } from './SwipeBottomSheet';
 
@@ -16,17 +21,21 @@ interface OpticsDrawerProps {
   flashMode: FlashMode;
   hdrEnabled: boolean;
   leActive: boolean;
+  exposureCaps: CameraExposureCapabilities;
   onClose: () => void;
   onResetPro: () => void;
   onUpdatePro: (updater: (prev: ProState) => ProState) => void;
   onChangeExposure: (ev: number) => void;
   onChangeIso: (iso: number) => void;
   onSetZoom: (z: number) => void;
+  onSelectShutterSpeed: (speedId: ShutterSpeedId) => void;
   onStartLongExp: () => void;
+  onCancelLongExp: () => void;
   onClearLightTrails: () => void;
   onAutoCalibrate: () => void;
   onCycleFlash: () => void;
   onToggleHdr: () => void;
+  onChangeCinemaFpsAndAngle?: (fps: 24 | 25 | 30 | 60, shutterAngle: 90 | 180 | 270 | 360) => void;
 }
 
 const VF_OPTIONS: { id: ViewfinderStyle; label: string }[] = [
@@ -102,19 +111,25 @@ export const OpticsDrawer: React.FC<OpticsDrawerProps> = ({
   flashMode,
   hdrEnabled,
   leActive,
+  exposureCaps,
   onClose,
   onResetPro,
   onUpdatePro,
   onChangeExposure,
   onChangeIso,
   onSetZoom,
+  onSelectShutterSpeed,
   onStartLongExp,
+  onCancelLongExp,
   onClearLightTrails,
   onAutoCalibrate,
   onCycleFlash,
   onToggleHdr,
+  onChangeCinemaFpsAndAngle,
 }) => {
   const [tab, setTab] = useState<'lens' | 'framing' | 'creative' | 'overlays' | 'capture'>('lens');
+  const activeShutterOpt = findShutterOption(pro.longExposure.duration);
+  const shutterPlan = resolveExposurePlan(activeShutterOpt, exposureCaps);
 
   return (
     <SwipeBottomSheet open={open} ariaLabel="Optics and Framing Controls" onClose={onClose}>
@@ -233,7 +248,16 @@ export const OpticsDrawer: React.FC<OpticsDrawerProps> = ({
             <SectionToggle
               title="Portrait Background Blur"
               active={pro.portraitBlur.on}
-              onToggle={() => onUpdatePro((p) => ({ ...p, portraitBlur: { ...p.portraitBlur, on: !p.portraitBlur.on } }))}
+              onToggle={() =>
+                onUpdatePro((p) => {
+                  const nextOn = !p.portraitBlur.on;
+                  return {
+                    ...p,
+                    portraitBlur: { ...p.portraitBlur, on: nextOn },
+                    ...(nextOn ? { focusStack: false } : {}),
+                  };
+                })
+              }
             >
               {pro.portraitBlur.on && (
                 <>
@@ -256,7 +280,16 @@ export const OpticsDrawer: React.FC<OpticsDrawerProps> = ({
             <SectionToggle
               title="Shaped Aperture Bokeh"
               active={pro.bokeh.on}
-              onToggle={() => onUpdatePro((p) => ({ ...p, bokeh: { ...p.bokeh, on: !p.bokeh.on } }))}
+              onToggle={() =>
+                onUpdatePro((p) => {
+                  const nextOn = !p.bokeh.on;
+                  return {
+                    ...p,
+                    bokeh: { ...p.bokeh, on: nextOn },
+                    ...(nextOn ? { focusStack: false } : {}),
+                  };
+                })
+              }
             >
               {pro.bokeh.on && (
                 <>
@@ -281,7 +314,16 @@ export const OpticsDrawer: React.FC<OpticsDrawerProps> = ({
             <SectionToggle
               title="Miniature Tilt-Shift"
               active={pro.miniature.on}
-              onToggle={() => onUpdatePro((p) => ({ ...p, miniature: { ...p.miniature, on: !p.miniature.on } }))}
+              onToggle={() =>
+                onUpdatePro((p) => {
+                  const nextOn = !p.miniature.on;
+                  return {
+                    ...p,
+                    miniature: { ...p.miniature, on: nextOn },
+                    ...(nextOn ? { tiltShift: { ...p.tiltShift, on: false }, focusStack: false } : {}),
+                  };
+                })
+              }
             >
               {pro.miniature.on && (
                 <>
@@ -449,23 +491,92 @@ export const OpticsDrawer: React.FC<OpticsDrawerProps> = ({
             </SectionToggle>
 
             <SectionToggle
-              title="Long Exposure Shutter"
+              title="Long Shutter & Exposure"
               active={leActive}
-              activeLabel="Stop"
-              inactiveLabel="Start"
-              onToggle={onStartLongExp}
+              activeLabel={activeShutterOpt.id === 'bulb' ? 'Finish' : 'Cancel'}
+              inactiveLabel="Expose"
+              onToggle={leActive && activeShutterOpt.id !== 'bulb' ? onCancelLongExp : onStartLongExp}
             >
-              <select
-                value={pro.longExposure.duration}
-                onChange={(e) => onUpdatePro((p) => ({ ...p, longExposure: { duration: e.target.value } }))}
-                className="h-8 px-2 rounded-md bg-white/6 border border-white/10 text-xs text-white outline-none"
-              >
-                <option value="1" className="bg-[#141413]">1.0 Second</option>
-                <option value="2" className="bg-[#141413]">2.0 Seconds</option>
-                <option value="4" className="bg-[#141413]">4.0 Seconds</option>
-                <option value="8" className="bg-[#141413]">8.0 Seconds</option>
-                <option value="bulb" className="bg-[#141413]">Bulb (Manual)</option>
-              </select>
+              <div className="flex flex-col gap-2">
+                <div className="flex items-center justify-between gap-2 text-[10px] font-mono">
+                  <span className="text-zinc-400 truncate">{exposureCaps.photoCapabilitiesSummary}</span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded shrink-0 ${
+                      shutterPlan.method === 'hardware'
+                        ? 'bg-emerald-500/20 text-emerald-300'
+                        : shutterPlan.method === 'computational' || shutterPlan.method === 'hybrid'
+                        ? 'bg-[#facc15]/18 text-[#facc15]'
+                        : 'bg-white/8 text-zinc-400'
+                    }`}
+                  >
+                    {shutterPlan.badge}
+                  </span>
+                </div>
+
+                <select
+                  value={activeShutterOpt.id}
+                  onChange={(e) => onSelectShutterSpeed(e.target.value as ShutterSpeedId)}
+                  className="h-8 px-2 rounded-md bg-white/6 border border-white/10 text-xs text-white outline-none"
+                >
+                  {SHUTTER_SPEEDS.map((s) => (
+                    <option key={s.id} value={s.id} className="bg-[#141413]">
+                      {s.label} — {s.description}
+                    </option>
+                  ))}
+                </select>
+
+                {shutterPlan.usesComputationalAccumulation && (
+                  <div className="grid grid-cols-3 gap-1">
+                    {(
+                      [
+                        { id: 'balanced', label: 'Balanced' },
+                        { id: 'motion_blur', label: 'Motion Blur' },
+                        { id: 'light_trails', label: 'Light Trails' },
+                      ] as { id: LongExposureBlendMode; label: string }[]
+                    ).map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() =>
+                          onUpdatePro((p) => ({
+                            ...p,
+                            longExposure: { ...p.longExposure, blendMode: m.id },
+                          }))
+                        }
+                        className={`h-7 rounded-md text-[10px] font-medium cursor-pointer ${
+                          pro.longExposure.blendMode === m.id
+                            ? 'bg-[#facc15]/18 text-[#facc15]'
+                            : 'bg-white/5 text-zinc-300 hover:bg-white/10'
+                        }`}
+                      >
+                        {m.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {shutterPlan.usesComputationalAccumulation && (
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] text-zinc-300">Handheld Frame Alignment</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdatePro((p) => ({
+                          ...p,
+                          longExposure: { ...p.longExposure, alignFrames: !p.longExposure.alignFrames },
+                        }))
+                      }
+                      className={`px-2 py-0.5 rounded text-[10px] font-medium cursor-pointer ${
+                        pro.longExposure.alignFrames
+                          ? 'bg-[#facc15]/15 text-[#facc15]'
+                          : 'bg-white/6 text-zinc-400'
+                      }`}
+                    >
+                      {pro.longExposure.alignFrames ? 'On' : 'Off'}
+                    </button>
+                  </div>
+                )}
+              </div>
             </SectionToggle>
 
             <SectionToggle
@@ -571,17 +682,28 @@ export const OpticsDrawer: React.FC<OpticsDrawerProps> = ({
 
         {tab === 'capture' && (
           <>
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-medium text-white">Flash Mode</span>
-              <button
-                type="button"
-                onClick={onCycleFlash}
-                className={`px-3 py-1 rounded-md text-xs font-medium capitalize cursor-pointer ${
-                  flashMode === 'on' ? 'bg-[#facc15]/15 text-[#facc15]' : 'bg-white/6 text-zinc-200'
-                }`}
-              >
-                {flashMode}
-              </button>
+            <div className="flex flex-col gap-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-medium text-white">Flash Mode</span>
+                <button
+                  type="button"
+                  onClick={onCycleFlash}
+                  className={`px-3 py-1 rounded-md text-xs font-medium capitalize cursor-pointer ${
+                    flashMode === 'on' ? 'bg-[#facc15]/15 text-[#facc15]' : 'bg-white/6 text-zinc-200'
+                  }`}
+                >
+                  {flashMode}
+                </button>
+              </div>
+              <Slider
+                label="Flash Intensity (Retina)"
+                display={`${pro.retinaFlashIntensity}%`}
+                min={10}
+                max={100}
+                step={5}
+                value={pro.retinaFlashIntensity}
+                onChange={(v) => onUpdatePro((p) => ({ ...p, retinaFlashIntensity: v }))}
+              />
             </div>
 
             <SectionToggle
@@ -589,16 +711,6 @@ export const OpticsDrawer: React.FC<OpticsDrawerProps> = ({
               active={hdrEnabled}
               onToggle={onToggleHdr}
             />
-
-            <SectionToggle
-              title="Motion Photo Ring Buffer"
-              active={pro.motionPhoto}
-              onToggle={() => onUpdatePro((p) => ({ ...p, motionPhoto: !p.motionPhoto }))}
-            >
-              <p className="text-[11px] text-zinc-400">
-                Buffers live frames continuously so still photos include a playable motion sequence in the gallery.
-              </p>
-            </SectionToggle>
 
             <div className="pt-3 border-t border-white/8 flex flex-col gap-2">
               <span className="text-xs font-medium text-white">Self-Timer Countdown</span>
@@ -615,6 +727,138 @@ export const OpticsDrawer: React.FC<OpticsDrawerProps> = ({
                     {sec === 0 ? 'Off' : `${sec}s`}
                   </button>
                 ))}
+              </div>
+            </div>
+
+            {/* Blackmagic-Inspired Cinema Video Pro Controls */}
+            <div className="pt-3 border-t border-white/8 flex flex-col gap-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-semibold text-[#facc15] uppercase tracking-wider">Cinema Video (Pro)</span>
+                <span className="text-[10px] font-mono text-zinc-400">
+                  {pro.cinemaVideo.fps}fps · {pro.cinemaVideo.shutterAngle}°
+                </span>
+              </div>
+
+              <div className="flex flex-col gap-1">
+                <span className="text-[11px] text-zinc-300">Project Frame Rate</span>
+                <div className="grid grid-cols-4 gap-1.5">
+                  {([24, 25, 30, 60] as const).map((fps) => (
+                    <button
+                      key={fps}
+                      type="button"
+                      onClick={() => {
+                        onUpdatePro((p) => ({ ...p, cinemaVideo: { ...p.cinemaVideo, fps } }));
+                        onChangeCinemaFpsAndAngle?.(fps, pro.cinemaVideo.shutterAngle);
+                      }}
+                      className={`h-7 rounded-md text-[11px] font-mono cursor-pointer ${
+                        pro.cinemaVideo.fps === fps ? 'bg-[#facc15]/15 text-[#facc15]' : 'bg-white/5 text-zinc-300'
+                      }`}
+                    >
+                      {fps} fps
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex flex-col gap-1">
+                <div className="flex items-center justify-between text-[11px] text-zinc-300">
+                  <span>Shutter Angle</span>
+                  <span className="font-mono text-zinc-400">
+                    1/{Math.round((pro.cinemaVideo.fps * 360) / pro.cinemaVideo.shutterAngle)}s
+                  </span>
+                </div>
+                <div className="grid grid-cols-4 gap-1.5">
+                  {([90, 180, 270, 360] as const).map((ang) => (
+                    <button
+                      key={ang}
+                      type="button"
+                      onClick={() => {
+                        onUpdatePro((p) => ({ ...p, cinemaVideo: { ...p.cinemaVideo, shutterAngle: ang } }));
+                        onChangeCinemaFpsAndAngle?.(pro.cinemaVideo.fps, ang);
+                      }}
+                      className={`h-7 rounded-md text-[11px] font-mono cursor-pointer ${
+                        pro.cinemaVideo.shutterAngle === ang ? 'bg-[#facc15]/15 text-[#facc15]' : 'bg-white/5 text-zinc-300'
+                      }`}
+                    >
+                      {ang}°
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => onUpdatePro((p) => ({ ...p, cinemaVideo: { ...p.cinemaVideo, showHistogram: !p.cinemaVideo.showHistogram } }))}
+                  className={`h-8 rounded-md text-[11px] font-medium cursor-pointer ${
+                    pro.cinemaVideo.showHistogram ? 'bg-[#facc15]/15 text-[#facc15]' : 'bg-white/5 text-zinc-300'
+                  }`}
+                >
+                  Histogram: {pro.cinemaVideo.showHistogram ? 'On' : 'Off'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onUpdatePro((p) => ({ ...p, cinemaVideo: { ...p.cinemaVideo, focusPeaking: !p.cinemaVideo.focusPeaking } }))}
+                  className={`h-8 rounded-md text-[11px] font-medium cursor-pointer ${
+                    pro.cinemaVideo.focusPeaking ? 'bg-[#facc15]/15 text-[#facc15]' : 'bg-white/5 text-zinc-300'
+                  }`}
+                >
+                  Focus Peaking: {pro.cinemaVideo.focusPeaking ? 'On' : 'Off'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onUpdatePro((p) => ({ ...p, cinemaVideo: { ...p.cinemaVideo, zebras: !p.cinemaVideo.zebras } }))}
+                  className={`h-8 rounded-md text-[11px] font-medium cursor-pointer ${
+                    pro.cinemaVideo.zebras ? 'bg-[#facc15]/15 text-[#facc15]' : 'bg-white/5 text-zinc-300'
+                  }`}
+                >
+                  Zebras ({pro.cinemaVideo.zebraThreshold}%): {pro.cinemaVideo.zebras ? 'On' : 'Off'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onUpdatePro((p) => ({ ...p, cinemaVideo: { ...p.cinemaVideo, recordAudio: !p.cinemaVideo.recordAudio } }))}
+                  className={`h-8 rounded-md text-[11px] font-medium cursor-pointer ${
+                    pro.cinemaVideo.recordAudio ? 'bg-[#facc15]/15 text-[#facc15]' : 'bg-white/5 text-zinc-300'
+                  }`}
+                >
+                  Mic Audio: {pro.cinemaVideo.recordAudio ? 'On' : 'Muted'}
+                </button>
+              </div>
+
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] text-zinc-300">Video Bitrate</span>
+                <div className="flex items-center gap-1">
+                  {([4, 8, 16] as const).map((mbps) => (
+                    <button
+                      key={mbps}
+                      type="button"
+                      onClick={() => onUpdatePro((p) => ({ ...p, cinemaVideo: { ...p.cinemaVideo, bitrateMbps: mbps } }))}
+                      className={`h-7 px-2 rounded text-[10px] font-mono cursor-pointer ${
+                        pro.cinemaVideo.bitrateMbps === mbps ? 'bg-[#facc15]/15 text-[#facc15]' : 'bg-white/5 text-zinc-300'
+                      }`}
+                    >
+                      {mbps} Mbps
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] text-zinc-300">Time-Lapse Interval</span>
+                <div className="flex items-center gap-1">
+                  {([0.5, 1, 2, 5] as const).map((sec) => (
+                    <button
+                      key={sec}
+                      type="button"
+                      onClick={() => onUpdatePro((p) => ({ ...p, cinemaVideo: { ...p.cinemaVideo, timelapseIntervalSec: sec } }))}
+                      className={`h-7 px-2 rounded text-[10px] font-mono cursor-pointer ${
+                        pro.cinemaVideo.timelapseIntervalSec === sec ? 'bg-[#facc15]/15 text-[#facc15]' : 'bg-white/5 text-zinc-300'
+                      }`}
+                    >
+                      {sec}s
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
           </>

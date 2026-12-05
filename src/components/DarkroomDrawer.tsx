@@ -32,7 +32,6 @@ interface DarkroomDrawerProps {
   detail: DetailState;
   fx: FxState;
   studio: {
-    shutter: number;
     wbKelvin: number;
     wbTint: number;
     density: number;
@@ -42,8 +41,6 @@ interface DarkroomDrawerProps {
     blinkRate: number;
     autoGlance: boolean;
     followCursor: boolean;
-    alignEyes: boolean;
-    tickAudio: boolean;
     matrixMode: 'auto' | 'on' | 'off';
   };
   onClose: () => void;
@@ -478,7 +475,6 @@ export const DarkroomDrawer: React.FC<DarkroomDrawerProps> = ({
 
         {tab === 'studio' && (
           <>
-            <SliderRow label="Shutter Persistence" display={`${studio.shutter}%`} min={0} max={100} step={1} value={studio.shutter} onChange={(v) => onUpdateStudio({ shutter: v })} />
             <SliderRow label="WB Temp (K)" display={`${studio.wbKelvin}K`} min={2500} max={8500} step={100} value={studio.wbKelvin} onChange={(v) => onUpdateStudio({ wbKelvin: v })} />
             <SliderRow label="WB Tint" display={fmtSigned(studio.wbTint)} min={-100} max={100} step={1} value={studio.wbTint} onChange={(v) => onUpdateStudio({ wbTint: v })} />
             <div className="pt-3 border-t border-white/8 flex flex-col gap-3">
@@ -509,20 +505,11 @@ export const DarkroomDrawer: React.FC<DarkroomDrawerProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => onUpdateStudio({ alignEyes: !studio.alignEyes })}
-                  className={`h-8 rounded-md text-[11px] font-medium cursor-pointer ${
-                    studio.alignEyes ? 'bg-[#facc15]/15 text-[#facc15]' : 'bg-white/5 text-zinc-400'
-                  }`}
-                >
-                  Align Eyes: {studio.alignEyes ? 'On' : 'Off'}
-                </button>
-                <button
-                  type="button"
                   onClick={() => {
                     const order: ('auto' | 'on' | 'off')[] = ['auto', 'on', 'off'];
                     onUpdateStudio({ matrixMode: order[(order.indexOf(studio.matrixMode) + 1) % 3] });
                   }}
-                  className="h-8 rounded-md text-[11px] font-medium bg-white/5 text-zinc-300 cursor-pointer"
+                  className="col-span-2 h-8 rounded-md text-[11px] font-medium bg-white/5 text-zinc-300 cursor-pointer"
                 >
                   Matrix: {studio.matrixMode.toUpperCase()}
                 </button>

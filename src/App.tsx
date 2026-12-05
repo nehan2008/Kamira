@@ -7,11 +7,14 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ASPECT_RATIOS,
   CAMERA_PRESETS,
+  CameraExposureCapabilities,
   CameraPresetCategory,
   CameraPresetDefinition,
+  CaptureExposureMeta,
   CaptureItem,
   ColorState,
   computeGrainFromIso,
+  createDefaultCameraExposureCapabilities,
   createDefaultColorState,
   createDefaultDetailState,
   createDefaultFxState,
@@ -23,6 +26,10 @@ import {
   LightState,
   ProState,
   RetroShiftProfile,
+  SHUTTER_SPEEDS,
+  ShutterSpeedId,
+  UNIQUE_EFFECTS,
+  UniqueEffectId,
   WB_PRESETS,
 } from './types/camera';
 import {
@@ -34,10 +41,25 @@ import {
   applyCinemaProPreEffects,
   applyPostOverlaysAndCinemaFx,
   ComputationalBuffers,
+  fuseFocusStackImageData,
   renderAnalogViewfinderAndGuides,
   renderAsciiAndBrailleModes,
   renderVisualModes,
 } from './engine/filtersAndViewfinder';
+import {
+  applyHardwareShutterConstraint,
+  ExposurePlan,
+  findShutterOption,
+  injectPngExposureMetadata,
+  LongExposureAccumulator,
+  probeCameraExposureCapabilities,
+  resolveExposurePlan,
+} from './engine/longExposure';
+import {
+  drawLiveHistogram,
+  PanoramaStitcher,
+  renderFocusPeakingAndZebras,
+} from './engine/cinemaScopes';
 import { detectPupils, generateDemoPortrait } from './engine/demoPortrait';
 import { CameraTopBar, FlashMode } from './components/CameraTopBar';
 import { BottomShutterBar, CameraDialMode } from './components/BottomShutterBar';
@@ -72,7 +94,6 @@ export default function App() {
   const [fx, setFx] = useState<FxState>(createDefaultFxState);
   const [pro, setPro] = useState<ProState>(createDefaultProState);
   const [studio, setStudio] = useState({
-    shutter: 100,
     wbKelvin: 5500,
     wbTint: 0,
     density: 124,
@@ -82,8 +103,6 @@ export default function App() {
     blinkRate: 1.0,
     autoGlance: true,
     followCursor: false,
-    alignEyes: false,
-    tickAudio: false,
     matrixMode: 'auto' as 'auto' | 'on' | 'off',
   });
 
@@ -94,7 +113,12 @@ export default function App() {
       const raw = localStorage.getItem(CUSTOM_PRESETS_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) return parsed;
+        if (Array.isArray(parsed)) {
+          return parsed.map((p: CameraPresetDefinition) => ({
+            ...p,
+            mode: FILTER_CATALOG.some((f) => f.id === p.mode) ? p.mode : 'original',
+          }));
+        }
       }
     } catch {
       // ignore storage errors
@@ -113,14 +137,28 @@ export default function App() {
   const [countdownVal, setCountdownVal] = useState<number | null>(null);
   const [dragOver, setDragOver] = useState<boolean>(false);
   const [leActive, setLeActive] = useState<boolean>(false);
-  const [leProgress, setLeProgress] = useState<{ pct: number; label: string }>({ pct: 0, label: '0.0s' });
+  const [leProgress, setLeProgress] = useState<{
+    pct: number;
+    label: string;
+    badge: string;
+    isBulb: boolean;
+    frames: number;
+  }>({ pct: 0, label: '0.0s', badge: 'COMP', isBulb: false, frames: 0 });
+  const [shutterStripOpen, setShutterStripOpen] = useState<boolean>(false);
+  const [exposureCaps, setExposureCaps] = useState<CameraExposureCapabilities>(() =>
+    createDefaultCameraExposureCapabilities('demo')
+  );
   const [hwZoomSupported, setHwZoomSupported] = useState<boolean>(false);
-  const [hwTorchSupported, setHwTorchSupported] = useState<boolean>(false);
+  const [panoActive, setPanoActive] = useState<boolean>(false);
+  const [panoStatus, setPanoStatus] = useState<{ slices: number; pct: number }>({ slices: 0, pct: 0 });
+  const [tlFramesCount, setTlFramesCount] = useState<number>(0);
 
   // Refs for DOM & offscreen rendering buffers
   const stageRef = useRef<HTMLDivElement | null>(null);
   const hudRef = useRef<HTMLDivElement | null>(null);
   const outCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const histCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const panoPreviewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const srcCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -129,17 +167,34 @@ export default function App() {
   const effCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const captureCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const thumbCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const leSampleCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const lePreviewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const workImgRef = useRef<ImageData | null>(null);
   const webcamVideoRef = useRef<HTMLVideoElement | null>(null);
   const webcamStreamRef = useRef<MediaStream | null>(null);
+  const micStreamRef = useRef<MediaStream | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const recordedChunksRef = useRef<Blob[]>([]);
   const recTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const timelapseTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const timelapseFramesRef = useRef<HTMLCanvasElement[]>([]);
+  const panoStitcherRef = useRef<PanoramaStitcher>(new PanoramaStitcher());
+  const panoLastFeedRef = useRef<number>(0);
+  const panoFinishRef = useRef<(() => void) | null>(null);
+  const histLastDrawRef = useRef<number>(0);
   const countdownTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const focusHudTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const capturingFlashRef = useRef<boolean>(false);
   const autoShutterDragFlashRef = useRef<boolean>(false);
+  const leAccumulatorRef = useRef<LongExposureAccumulator>(new LongExposureAccumulator());
+  const lePlanRef = useRef<ExposurePlan | null>(null);
+  const leLastSampleTimeRef = useRef<number>(0);
+  const leLastVideoTimeRef = useRef<number>(-1);
+  const leLastProgressUiRef = useRef<number>(0);
+  const leFinalizingRef = useRef<boolean>(false);
+  const leFinalizeRef = useRef<(() => void) | null>(null);
+  const hwExposureAppliedUsRef = useRef<number | null>(null);
 
   // Mutable 60fps engine state mirror
   const engineRef = useRef({
@@ -147,6 +202,7 @@ export default function App() {
     facingMode: 'user' as 'user' | 'environment',
     hardwareZoom: { supported: false, min: 1, max: 1, step: 0.1 },
     hardwareTorch: { supported: false },
+    exposureCaps: createDefaultCameraExposureCapabilities('demo'),
     mode: 'super8',
     style: 'standard',
     light: createDefaultLightState(),
@@ -155,7 +211,6 @@ export default function App() {
     fx: createDefaultFxState(),
     pro: createDefaultProState(),
     studio: {
-      shutter: 100,
       wbKelvin: 5500,
       wbTint: 0,
       density: 124,
@@ -165,8 +220,6 @@ export default function App() {
       blinkRate: 1.0,
       autoGlance: true,
       followCursor: false,
-      alignEyes: false,
-      tickAudio: false,
       matrixMode: 'auto' as 'auto' | 'on' | 'off',
     },
     isRecording: false,
@@ -192,13 +245,6 @@ export default function App() {
       blinkStart: 0,
       blinking: false,
     },
-    persist: {
-      bufR: null as Float32Array | null,
-      bufG: null as Float32Array | null,
-      bufB: null as Float32Array | null,
-      lastSampleTime: 0,
-      strobeGain: 1.0,
-    },
     computational: {
       mtR: null,
       mtG: null,
@@ -208,9 +254,6 @@ export default function App() {
       leStart: 0,
       leDurationMs: 2000,
       leFrames: 0,
-      leAccR: null,
-      leAccG: null,
-      leAccB: null,
       ltR: null,
       ltG: null,
       ltB: null,
@@ -219,6 +262,8 @@ export default function App() {
       sdB: null,
       sdPrevLum: null,
     } as ComputationalBuffers,
+    leIsBulb: false,
+    leHardwareWaitOnly: false,
     matrix: {
       activeType: 'idle' as 'idle' | 'cascade' | 'stream',
       drops: [] as { y: number; speed: number; len: number }[],
@@ -247,9 +292,9 @@ export default function App() {
     fpsLastTime: performance.now(),
     lastFps: 60,
     lastFrameTime: performance.now(),
-    lastHushStep: -1,
     audioCtx: null as AudioContext | null,
   });
+  const blobUrlsRef = useRef<Set<string>>(new Set());
 
   // Keep engineRef synchronized with React state
   useEffect(() => {
@@ -295,6 +340,26 @@ export default function App() {
       // ignore storage errors
     }
   }, [customPresets]);
+
+  const addCapture = useCallback((item: CaptureItem) => {
+    if (item.primaryUrl.startsWith('blob:')) {
+      blobUrlsRef.current.add(item.primaryUrl);
+    }
+    setCaptures((prev) => {
+      const next = [item, ...prev];
+      if (next.length > 20) {
+        const evicted = next.slice(20);
+        for (const old of evicted) {
+          if (old.primaryUrl.startsWith('blob:')) {
+            blobUrlsRef.current.delete(old.primaryUrl);
+            URL.revokeObjectURL(old.primaryUrl);
+          }
+        }
+        return next.slice(0, 20);
+      }
+      return next;
+    });
+  }, []);
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -360,7 +425,7 @@ export default function App() {
       return ASPECT_RATIOS[aspectRatio]!;
     }
     if (activeMode === 'ps1') return 3 / 4;
-    if (activeMode === 'vhs_wide' || activeMode === 'camcorder_rec') return 16 / 9;
+    if (activeMode === 'vhs_wide') return 16 / 9;
     return sw / Math.max(1, sh);
   }, []);
 
@@ -402,7 +467,7 @@ export default function App() {
 
   useEffect(() => {
     syncCanvasDimensions();
-  }, [pro.aspectRatio, mode, isLiveCam, activeDrawer, filterCarouselOpen, syncCanvasDimensions]);
+  }, [pro.aspectRatio, mode, isLiveCam, activeDrawer, filterCarouselOpen, shutterStripOpen, dialMode, syncCanvasDimensions]);
 
   const setTrackTorch = useCallback(async (enabled: boolean): Promise<boolean> => {
     const stream = webcamStreamRef.current;
@@ -420,6 +485,11 @@ export default function App() {
   }, []);
 
   const stopLiveWebcam = useCallback((silent = false) => {
+    if (engineRef.current.computational.leActive) {
+      engineRef.current.computational.leActive = false;
+      leAccumulatorRef.current.reset();
+      setLeActive(false);
+    }
     if (webcamStreamRef.current) {
       void setTrackTorch(false);
       webcamStreamRef.current.getTracks().forEach((t) => t.stop());
@@ -430,10 +500,13 @@ export default function App() {
     }
     engineRef.current.hardwareZoom = { supported: false, min: 1, max: 1, step: 0.1 };
     engineRef.current.hardwareTorch = { supported: false };
+    hwExposureAppliedUsRef.current = null;
     setHwZoomSupported(false);
-    setHwTorchSupported(false);
     if (engineRef.current.inputType === 'webcam') {
       engineRef.current.inputType = 'image';
+      const fallbackCaps = createDefaultCameraExposureCapabilities('image');
+      engineRef.current.exposureCaps = fallbackCaps;
+      setExposureCaps(fallbackCaps);
       setIsLiveCam(false);
       syncCanvasDimensions();
       if (!silent) showToast('Live Cam stopped');
@@ -476,14 +549,24 @@ export default function App() {
           }
           if (caps.torch) {
             engineRef.current.hardwareTorch = { supported: true };
-            setHwTorchSupported(true);
           }
         }
         engineRef.current.inputType = 'webcam';
-        engineRef.current.persist.bufR = null;
         engineRef.current.motionRing = [];
         setIsLiveCam(true);
         syncCanvasDimensions();
+
+        const probedCaps = await probeCameraExposureCapabilities(track, 'webcam');
+        engineRef.current.exposureCaps = probedCaps;
+        setExposureCaps(probedCaps);
+        const curShutterOpt = findShutterOption(engineRef.current.pro.longExposure.duration);
+        if (curShutterOpt.id !== 'auto') {
+          const hwRes = await applyHardwareShutterConstraint(track, curShutterOpt, probedCaps);
+          hwExposureAppliedUsRef.current = hwRes.actualUs;
+        } else {
+          hwExposureAppliedUsRef.current = null;
+        }
+
         showToast(`Live Cam active (${targetFacing === 'user' ? 'Front' : 'Rear'})`);
       } catch {
         showToast('Camera permission denied — using studio portrait');
@@ -515,7 +598,7 @@ export default function App() {
     const fc = engineRef.current.focusCrop;
     fc.anchorX = fc.sourceX;
     fc.anchorY = fc.sourceY;
-    const isCenteredAnchor = Math.hypot(fc.anchorX - 0.5, fc.anchorY - 0.5) < 0.06;
+    const isCenteredAnchor = Math.hypot(fc.anchorX - 0.5, fc.anchorY - 0.5) <= 0.08;
 
     setPro((p) => ({ ...p, zoom: z }));
     if (engineRef.current.inputType === 'webcam' && webcamStreamRef.current && engineRef.current.hardwareZoom.supported) {
@@ -532,12 +615,28 @@ export default function App() {
   }, []);
 
   const renderCleanExportFrame = useCallback(
-    (targetCanvas: HTMLCanvasElement, flashFill = false, warmToneFlash = false) => {
+    (
+      targetCanvas: HTMLCanvasElement,
+      flashFill = false,
+      warmToneFlash = false,
+      sourceOverrideCanvas?: HTMLCanvasElement
+    ) => {
       const out = outCanvasRef.current;
-      const work = workCanvasRef.current;
-      const fxC = fxCanvasRef.current;
-      const effC = effCanvasRef.current;
+      const work = sourceOverrideCanvas || workCanvasRef.current;
+      let fxC = fxCanvasRef.current;
+      let effC = effCanvasRef.current;
       if (!out || !work || !fxC || !effC) return;
+
+      if (sourceOverrideCanvas) {
+        const expFx = document.createElement('canvas');
+        expFx.width = work.width;
+        expFx.height = work.height;
+        const expEff = document.createElement('canvas');
+        expEff.width = work.width;
+        expEff.height = work.height;
+        fxC = expFx;
+        effC = expEff;
+      }
 
       const w = out.width;
       const h = out.height;
@@ -568,8 +667,11 @@ export default function App() {
           Math.max(w, h) * (eng.mode === 'shutter_drag' ? 0.58 : 0.72)
         );
         if (warmToneFlash) {
-          grad.addColorStop(0, 'rgba(255, 242, 214, 0.30)');
-          grad.addColorStop(1, 'rgba(255, 228, 186, 0.05)');
+          const strength = Math.max(0.1, Math.min(1, eng.pro.retinaFlashIntensity / 100));
+          const centerAlpha = (0.08 + strength * 0.34).toFixed(3);
+          const edgeAlpha = (0.015 + strength * 0.075).toFixed(3);
+          grad.addColorStop(0, `rgba(255, 240, 210, ${centerAlpha})`);
+          grad.addColorStop(1, `rgba(255, 224, 178, ${edgeAlpha})`);
         } else {
           grad.addColorStop(0, eng.mode === 'shutter_drag' ? 'rgba(255, 250, 242, 0.34)' : 'rgba(255, 250, 240, 0.24)');
           grad.addColorStop(1, 'rgba(255, 250, 240, 0.04)');
@@ -585,7 +687,11 @@ export default function App() {
   );
 
   const downloadAsset = useCallback(
-    async (canvasOrUrl: HTMLCanvasElement | string, filename: string) => {
+    async (
+      canvasOrUrl: HTMLCanvasElement | string,
+      filename: string,
+      exposureMeta?: CaptureExposureMeta
+    ) => {
       try {
         let blob: Blob | null = null;
         if (typeof canvasOrUrl === 'string') {
@@ -595,6 +701,9 @@ export default function App() {
           blob = await new Promise<Blob | null>((resolve) => canvasOrUrl.toBlob(resolve, 'image/png'));
         }
         if (!blob) return;
+        if (exposureMeta && filename.toLowerCase().endsWith('.png')) {
+          blob = await injectPngExposureMetadata(blob, exposureMeta);
+        }
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
@@ -611,22 +720,47 @@ export default function App() {
     [showToast]
   );
 
-  const captureSnapshotNow = useCallback(
-    (flashFill: boolean, warmToneFlash: boolean, toastText: string) => {
-      const capCanvas = captureCanvasRef.current;
-      const srcCanvas = srcCanvasRef.current;
-      if (!capCanvas || !srcCanvas) return;
-
+  const buildCurrentExposureMeta = useCallback(
+    (override?: Partial<CaptureExposureMeta>): CaptureExposureMeta => {
       const eng = engineRef.current;
-      playBeep(1120, 0.06, 0.07);
+      const opt = findShutterOption(eng.pro.longExposure.duration);
+      const plan = resolveExposurePlan(opt, eng.exposureCaps);
+      const hwSec =
+        hwExposureAppliedUsRef.current != null
+          ? hwExposureAppliedUsRef.current / 1e6
+          : eng.exposureCaps.currentExposureUs != null
+          ? eng.exposureCaps.currentExposureUs / 1e6
+          : null;
+      return {
+        shutterLabel: opt.label,
+        shutterSec: opt.seconds ?? hwSec,
+        method: plan.method,
+        methodLabel: plan.detailLabel,
+        iso: Math.round(eng.pro.isoGrain),
+        ev: Number(eng.light.exposure.toFixed(1)),
+        hardwareExposureAppliedUs: hwExposureAppliedUsRef.current,
+        ...override,
+      };
+    },
+    []
+  );
 
-      renderCleanExportFrame(capCanvas, flashFill, warmToneFlash);
+  const saveCapturedCanvas = useCallback(
+    (
+      capCanvas: HTMLCanvasElement,
+      toastText: string,
+      exposureMeta?: CaptureExposureMeta,
+      forceStill = false
+    ) => {
+      const eng = engineRef.current;
       const stillDataUrl = capCanvas.toDataURL('image/png');
-      const isMotionCapture = eng.dialMode === 'motion_photo' || eng.pro.motionPhoto;
+      // Strictly scope Motion Photo capture to MOTION PHOTO dial mode
+      const isMotionCapture = !forceStill && eng.dialMode === 'motion_photo';
       const preFrames = isMotionCapture ? [...eng.motionRing].slice(-10) : [];
       const frames = preFrames.length > 0 ? [...preFrames, stillDataUrl] : [stillDataUrl];
       const filmCode = FILTER_CATALOG.find((f) => f.id === eng.mode)?.code || eng.mode.toUpperCase();
       const captureId = Date.now();
+      const finalMeta = exposureMeta || buildCurrentExposureMeta();
 
       const item: CaptureItem = {
         id: captureId,
@@ -636,83 +770,336 @@ export default function App() {
         frames,
         isMotion: isMotionCapture || frames.length > 1,
         filmCode,
+        exposureMeta: finalMeta,
       };
-      setCaptures((prev) => [item, ...prev].slice(0, 20));
+      addCapture(item);
 
       if (isMotionCapture) {
         eng.postBurst = { captureId, remaining: 6, lastTick: performance.now() };
       }
 
-      showToast(isMotionCapture ? 'Motion Photo captured' : toastText);
+      showToast(isMotionCapture && !eng.pro.focusStack ? 'Motion Photo captured' : toastText);
     },
-    [playBeep, renderCleanExportFrame, showToast]
+    [addCapture, buildCurrentExposureMeta, showToast]
   );
 
-  const executeImmediateShutterCapture = useCallback(() => {
-    const capCanvas = captureCanvasRef.current;
-    const srcCanvas = srcCanvasRef.current;
-    if (!capCanvas || !srcCanvas) return;
-    if (capturingFlashRef.current) return;
-
+  const gradeSensorCanvas = useCallback((sensorCanvas: HTMLCanvasElement): HTMLCanvasElement => {
     const eng = engineRef.current;
-    const isShutterDrag = eng.mode === 'shutter_drag';
-    const useFlash = eng.flashMode === 'on' || (eng.flashMode === 'auto' && (eng.avgSceneLum < 92 || isShutterDrag));
+    const w = sensorCanvas.width;
+    const h = sensorCanvas.height;
+    const sCtx = sensorCanvas.getContext('2d', { willReadFrequently: true });
+    if (!sCtx) return sensorCanvas;
+    const img = sCtx.getImageData(0, 0, w, h);
+    const data = img.data;
+    const now = performance.now();
+    const total = w * h;
 
-    if (!useFlash) {
-      setFlashActive(true);
-      setTimeout(() => setFlashActive(false), 95);
-      captureSnapshotNow(false, false, isShutterDrag ? 'Shutter Drag captured' : 'Photo captured');
-      return;
+    if (eng.style !== 'standard' && eng.mode !== 'original') {
+      for (let p = 0, i = 0; p < total; p++, i += 4) {
+        const [r, g, b] = applyPhotographicStyle(data[i], data[i + 1], data[i + 2], eng.style);
+        data[i] = r < 0 ? 0 : r > 255 ? 255 : r;
+        data[i + 1] = g < 0 ? 0 : g > 255 ? 255 : g;
+        data[i + 2] = b < 0 ? 0 : b > 255 ? 255 : b;
+      }
     }
 
-    capturingFlashRef.current = true;
-    const isFrontFacing = eng.facingMode === 'user';
+    const effLight = eng.hdrEnabled
+      ? {
+          ...eng.light,
+          shadows: Math.min(100, eng.light.shadows + 32),
+          highlights: Math.max(-100, eng.light.highlights - 24),
+        }
+      : eng.light;
+    const effDetail = eng.hdrEnabled
+      ? {
+          ...eng.detail,
+          clarity: Math.min(100, eng.detail.clarity + 16),
+        }
+      : eng.detail;
+    const effFocus = eng.focusCrop.effectiveFocus;
+    const effPro =
+      effFocus.x === eng.pro.focusPoint.x && effFocus.y === eng.pro.focusPoint.y
+        ? eng.pro
+        : { ...eng.pro, focusPoint: effFocus };
 
-    const fireCaptureWithRearCurtain = () => {
-      if (isFrontFacing) {
-        // Front-facing mobile/desktop Retina Flash: white screen glow only occurs for front camera flash photos
-        setRetinaFlashActive(true);
-        const preDelayMs = eng.inputType === 'webcam' ? 280 : 120;
-        setTimeout(() => {
-          captureSnapshotNow(true, true, isShutterDrag ? 'Shutter Drag captured' : 'Warm Flash captured');
-          setTimeout(() => {
-            setRetinaFlashActive(false);
-            capturingFlashRef.current = false;
-          }, 180);
-        }, preDelayMs);
+    applyStudioGradingAndDetail(data, w, h, now, {
+      light: effLight,
+      color: eng.color,
+      detail: effDetail,
+      fx: eng.fx,
+      wbKelvin: eng.studio.wbKelvin,
+      wbTint: eng.studio.wbTint,
+      focusPoint: effFocus,
+      focusMode: eng.pro.focusMode,
+    });
+
+    if (eng.mode !== 'original') {
+      applyRetroShiftPixelPass(data, w, h, now, eng.pro.retroShift, eng.pro.retroShiftIntensity);
+    }
+
+    applyCinemaProPreEffects(data, w, h, now, effPro, eng.computational, eng.mode);
+    sCtx.putImageData(img, 0, 0);
+    return sensorCanvas;
+  }, []);
+
+  const captureSnapshotNow = useCallback(
+    (
+      flashFill: boolean,
+      warmToneFlash: boolean,
+      toastText: string,
+      exposureMetaOverride?: CaptureExposureMeta,
+      forceStill = false
+    ) => {
+      const capCanvas = captureCanvasRef.current;
+      const srcCanvas = srcCanvasRef.current;
+      const workCanvas = workCanvasRef.current;
+      if (!capCanvas || !srcCanvas || !workCanvas) return;
+
+      const eng = engineRef.current;
+      playBeep(1120, 0.06, 0.07);
+
+      if (eng.pro.focusStack) {
+        const wCtx = workCanvas.getContext('2d', { willReadFrequently: true });
+        if (!wCtx) return;
+        const ww = workCanvas.width;
+        const wh = workCanvas.height;
+        const planes: Uint8ClampedArray[] = [new Uint8ClampedArray(wCtx.getImageData(0, 0, ww, wh).data)];
+        showToast('Focus Stacking 3 planes...');
+
+        const grabNextPlane = () => {
+          const curW = workCanvas.width;
+          const curH = workCanvas.height;
+          if (curW === ww && curH === wh) {
+            planes.push(new Uint8ClampedArray(wCtx.getImageData(0, 0, ww, wh).data));
+          } else {
+            planes.push(planes[0]);
+          }
+          if (planes.length < 3) {
+            setTimeout(grabNextPlane, 55);
+            return;
+          }
+          const stackCanvas = document.createElement('canvas');
+          stackCanvas.width = ww;
+          stackCanvas.height = wh;
+          const sCtx = stackCanvas.getContext('2d', { willReadFrequently: true });
+          if (sCtx) {
+            const fusedImg = sCtx.createImageData(ww, wh);
+            fuseFocusStackImageData(planes, ww, wh, fusedImg.data);
+            sCtx.putImageData(fusedImg, 0, 0);
+            renderCleanExportFrame(capCanvas, flashFill, warmToneFlash, stackCanvas);
+          } else {
+            renderCleanExportFrame(capCanvas, flashFill, warmToneFlash);
+          }
+          saveCapturedCanvas(capCanvas, 'Focus Stacked (3 planes) captured', exposureMetaOverride, true);
+        };
+
+        setTimeout(grabNextPlane, 55);
         return;
       }
 
-      // Rear camera: trigger physical hardware torch when available, never flash white screen
-      void (async () => {
-        const torchLit = eng.inputType === 'webcam' ? await setTrackTorch(true) : false;
+      renderCleanExportFrame(capCanvas, flashFill, warmToneFlash);
+      saveCapturedCanvas(capCanvas, toastText, exposureMetaOverride, forceStill);
+    },
+    [playBeep, renderCleanExportFrame, saveCapturedCanvas, showToast]
+  );
 
-        if (!torchLit) {
-          setFlashActive(true);
+  const executeImmediateShutterCapture = useCallback(
+    (exposureMetaOverride?: CaptureExposureMeta, forceStill = false) => {
+      const capCanvas = captureCanvasRef.current;
+      const srcCanvas = srcCanvasRef.current;
+      if (!capCanvas || !srcCanvas) return;
+      if (capturingFlashRef.current) return;
+
+      const eng = engineRef.current;
+      const isShutterDrag = eng.mode === 'shutter_drag';
+      const useFlash = eng.flashMode === 'on' || (eng.flashMode === 'auto' && (eng.avgSceneLum < 92 || isShutterDrag));
+
+      if (!useFlash) {
+        setFlashActive(true);
+        setTimeout(() => setFlashActive(false), 95);
+        captureSnapshotNow(
+          false,
+          false,
+          isShutterDrag ? 'Shutter Drag captured' : 'Photo captured',
+          exposureMetaOverride,
+          forceStill
+        );
+        return;
+      }
+
+      capturingFlashRef.current = true;
+      const isFrontFacing = eng.facingMode === 'user';
+
+      const fireCaptureWithRearCurtain = () => {
+        if (isFrontFacing) {
+          setRetinaFlashActive(true);
+          const preDelayMs = eng.inputType === 'webcam' ? 280 : 120;
+          setTimeout(() => {
+            captureSnapshotNow(
+              true,
+              true,
+              isShutterDrag ? 'Shutter Drag captured' : 'Warm Flash captured',
+              exposureMetaOverride,
+              forceStill
+            );
+            setTimeout(() => {
+              setRetinaFlashActive(false);
+              capturingFlashRef.current = false;
+            }, 180);
+          }, preDelayMs);
+          return;
         }
 
-        const preDelayMs = torchLit ? 260 : 95;
-        setTimeout(() => {
-          captureSnapshotNow(!torchLit, false, isShutterDrag ? 'Shutter Drag captured' : 'Flash frame captured');
+        void (async () => {
+          const torchLit = eng.inputType === 'webcam' ? await setTrackTorch(true) : false;
+
+          if (!torchLit) {
+            setFlashActive(true);
+          }
+
+          const preDelayMs = torchLit ? 260 : 95;
           setTimeout(() => {
-            if (torchLit) void setTrackTorch(false);
-            setFlashActive(false);
-            capturingFlashRef.current = false;
-          }, 120);
-        }, preDelayMs);
-      })();
+            captureSnapshotNow(
+              !torchLit,
+              false,
+              isShutterDrag ? 'Shutter Drag captured' : 'Flash frame captured',
+              exposureMetaOverride,
+              forceStill
+            );
+            setTimeout(() => {
+              if (torchLit) void setTrackTorch(false);
+              setFlashActive(false);
+              capturingFlashRef.current = false;
+            }, 120);
+          }, preDelayMs);
+        })();
+      };
+
+      if (isShutterDrag && eng.inputType === 'webcam') {
+        showToast('Shutter Drag · 1/4s...');
+        setTimeout(fireCaptureWithRearCurtain, 320);
+      } else {
+        fireCaptureWithRearCurtain();
+      }
+    },
+    [captureSnapshotNow, setTrackTorch, showToast]
+  );
+
+  const applyCinemaTrackConstraints = useCallback(
+    async (targetDial: CameraDialMode, fps: number, shutterAngle: number) => {
+      if (engineRef.current.inputType !== 'webcam' || !webcamStreamRef.current) return;
+      const track = webcamStreamRef.current.getVideoTracks()[0];
+      if (!track?.applyConstraints) return;
+      const targetFps = targetDial === 'slomo' ? 60 : fps;
+      try {
+        await track.applyConstraints({ frameRate: { ideal: targetFps } });
+      } catch {
+        // browser/camera may lock sensor framerate
+      }
+      const caps = engineRef.current.exposureCaps;
+      if ((targetDial === 'video' || targetDial === 'slomo') && caps.exposureTimeSupported) {
+        const cineSec = shutterAngle / (360 * Math.max(24, targetFps));
+        const targetUs = Math.round(cineSec * 1e6);
+        const clamped100Us = Math.round(
+          Math.max(caps.minExposureUs || 100, Math.min(caps.maxExposureUs || 1e6, targetUs)) / 100
+        );
+        try {
+          await track.applyConstraints({
+            advanced: [
+              {
+                exposureMode: 'manual',
+                exposureTime: clamped100Us,
+              } as MediaTrackConstraintSet & { exposureMode?: string; exposureTime?: number },
+            ],
+          });
+          hwExposureAppliedUsRef.current = clamped100Us * 100;
+        } catch {
+          // keep sensor auto exposure if locked
+        }
+      }
+    },
+    []
+  );
+
+  const stopTimelapseRecording = useCallback(async () => {
+    if (timelapseTimerRef.current) {
+      clearInterval(timelapseTimerRef.current);
+      timelapseTimerRef.current = null;
+    }
+    if (recTimerRef.current) {
+      clearInterval(recTimerRef.current);
+      recTimerRef.current = null;
+    }
+    setIsRecording(false);
+    const frames = timelapseFramesRef.current;
+    timelapseFramesRef.current = [];
+    setTlFramesCount(0);
+
+    if (frames.length === 0) {
+      showToast('Time-Lapse cancelled (0 frames)');
+      return;
+    }
+    if (typeof MediaRecorder === 'undefined') {
+      showToast('Video encoder unavailable');
+      return;
+    }
+
+    showToast(`Stitching ${frames.length} Time-Lapse frames...`);
+    const stitchCanvas = document.createElement('canvas');
+    stitchCanvas.width = frames[0].width;
+    stitchCanvas.height = frames[0].height;
+    const sCtx = stitchCanvas.getContext('2d', { alpha: false });
+    if (!sCtx) return;
+
+    const stream = stitchCanvas.captureStream(24);
+    const mimeOptions = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
+    const mimeType = mimeOptions.find((m) => MediaRecorder.isTypeSupported(m)) || '';
+    const recorder = new MediaRecorder(stream, {
+      ...(mimeType ? { mimeType } : {}),
+      videoBitsPerSecond: engineRef.current.pro.cinemaVideo.bitrateMbps * 1_000_000,
+    });
+    const chunks: Blob[] = [];
+    recorder.ondataavailable = (ev) => {
+      if (ev.data.size > 0) chunks.push(ev.data);
+    };
+    recorder.onstop = () => {
+      const blob = new Blob(chunks, { type: mimeType || 'video/webm' });
+      const url = URL.createObjectURL(blob);
+      const filmCode = FILTER_CATALOG.find((f) => f.id === engineRef.current.mode)?.code || 'TL';
+      const item: CaptureItem = {
+        id: Date.now(),
+        timestamp: new Date().toLocaleTimeString(),
+        kind: 'video',
+        primaryUrl: url,
+        frames: [],
+        isMotion: false,
+        filmCode,
+        playbackRate: 1,
+        videoModeTag: 'TIME-LAPSE',
+      };
+      addCapture(item);
+      showToast(`Time-Lapse (${frames.length}f) saved to Gallery`);
     };
 
-    if (isShutterDrag && eng.inputType === 'webcam') {
-      // Rear-curtain shutter drag: allow ~320ms ambient trail integration before firing flash
-      showToast('Shutter Drag · 1/4s...');
-      setTimeout(fireCaptureWithRearCurtain, 320);
-    } else {
-      fireCaptureWithRearCurtain();
-    }
-  }, [captureSnapshotNow, hwTorchSupported, setTrackTorch, showToast]);
+    sCtx.drawImage(frames[0], 0, 0);
+    recorder.start(100);
+    let idx = 0;
+    const playStep = setInterval(() => {
+      if (idx >= frames.length) {
+        clearInterval(playStep);
+        if (recorder.state !== 'inactive') recorder.stop();
+        return;
+      }
+      sCtx.drawImage(frames[idx], 0, 0, stitchCanvas.width, stitchCanvas.height);
+      idx++;
+    }, Math.round(1000 / 24));
+  }, [addCapture, showToast]);
 
   const stopVideoRecording = useCallback(() => {
+    if (timelapseTimerRef.current) {
+      void stopTimelapseRecording();
+      return;
+    }
     if (recTimerRef.current) {
       clearInterval(recTimerRef.current);
       recTimerRef.current = null;
@@ -721,23 +1108,89 @@ export default function App() {
     if (mr && mr.state !== 'inactive') {
       mr.stop();
     }
+    if (micStreamRef.current) {
+      micStreamRef.current.getTracks().forEach((t) => t.stop());
+      micStreamRef.current = null;
+    }
     void setTrackTorch(false);
     setRetinaFlashActive(false);
     setIsRecording(false);
-  }, [setTrackTorch]);
+  }, [setTrackTorch, stopTimelapseRecording]);
 
-  const startVideoRecording = useCallback(() => {
+  const startTimelapseRecording = useCallback(() => {
+    const out = outCanvasRef.current;
+    if (!out) return;
+    const intervalSec = Math.max(0.5, engineRef.current.pro.cinemaVideo.timelapseIntervalSec || 1);
+    const snapFrame = () => {
+      const curOut = outCanvasRef.current;
+      if (!curOut) return;
+      const cap = document.createElement('canvas');
+      const sc = Math.min(1, 960 / Math.max(curOut.width, curOut.height));
+      cap.width = Math.max(160, Math.round(curOut.width * sc));
+      cap.height = Math.max(120, Math.round(curOut.height * sc));
+      const cCtx = cap.getContext('2d', { alpha: false });
+      if (cCtx) {
+        cCtx.drawImage(curOut, 0, 0, cap.width, cap.height);
+        timelapseFramesRef.current.push(cap);
+        setTlFramesCount(timelapseFramesRef.current.length);
+      }
+    };
+
+    timelapseFramesRef.current = [];
+    snapFrame();
+    setIsRecording(true);
+    setRecordingSeconds(0);
+    playBeep(980, 0.06, 0.07);
+    showToast(`Time-Lapse every ${intervalSec}s started`);
+
+    timelapseTimerRef.current = setInterval(() => {
+      if (timelapseFramesRef.current.length >= 600) {
+        void stopTimelapseRecording();
+        return;
+      }
+      snapFrame();
+    }, Math.round(intervalSec * 1000));
+
+    recTimerRef.current = setInterval(() => {
+      setRecordingSeconds((s) => s + 1);
+    }, 1000);
+  }, [playBeep, showToast, stopTimelapseRecording]);
+
+  const startVideoRecording = useCallback(async () => {
+    if (engineRef.current.dialMode === 'timelapse') {
+      startTimelapseRecording();
+      return;
+    }
     const out = outCanvasRef.current;
     if (!out || typeof MediaRecorder === 'undefined') {
       showToast('Video recording unsupported in this browser');
       return;
     }
     try {
-      const stream = out.captureStream(30);
+      const eng = engineRef.current;
+      const isSlomo = eng.dialMode === 'slomo';
+      const targetFps = isSlomo ? 60 : Math.max(24, eng.pro.cinemaVideo.fps);
+      const canvasStream = out.captureStream(targetFps);
+      const combinedStream = new MediaStream(canvasStream.getVideoTracks());
+
+      if (!isSlomo && eng.pro.cinemaVideo.recordAudio && navigator.mediaDevices?.getUserMedia) {
+        try {
+          const micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          micStreamRef.current = micStream;
+          micStream.getAudioTracks().forEach((track) => combinedStream.addTrack(track));
+        } catch {
+          showToast('Mic unavailable — recording video only');
+        }
+      }
+
       const mimeOptions = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
       const mimeType = mimeOptions.find((m) => MediaRecorder.isTypeSupported(m)) || '';
-      const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
+      const recorder = new MediaRecorder(combinedStream, {
+        ...(mimeType ? { mimeType } : {}),
+        videoBitsPerSecond: eng.pro.cinemaVideo.bitrateMbps * 1_000_000,
+      });
       recordedChunksRef.current = [];
+      const capturedSlomoSpeed = eng.pro.cinemaVideo.slomoSpeed;
       recorder.ondataavailable = (e) => {
         if (e.data.size > 0) recordedChunksRef.current.push(e.data);
       };
@@ -753,55 +1206,373 @@ export default function App() {
           frames: [],
           isMotion: false,
           filmCode,
+          playbackRate: isSlomo ? capturedSlomoSpeed : 1,
+          videoModeTag: isSlomo ? 'SLO-MO' : 'VIDEO',
         };
-        setCaptures((prev) => [item, ...prev].slice(0, 20));
-        showToast('Vintage video reel saved to Gallery');
+        addCapture(item);
+        showToast(isSlomo ? `Slo-Mo (${capturedSlomoSpeed}×) saved to Gallery` : 'Pro Video saved to Gallery');
       };
       recorder.start(200);
       mediaRecorderRef.current = recorder;
       setIsRecording(true);
       setRecordingSeconds(0);
-      if (engineRef.current.flashMode === 'on' && engineRef.current.inputType === 'webcam' && engineRef.current.facingMode === 'environment') {
+      if (eng.flashMode === 'on' && eng.inputType === 'webcam' && eng.facingMode === 'environment') {
         void setTrackTorch(true);
       }
       recTimerRef.current = setInterval(() => {
         setRecordingSeconds((s) => s + 1);
       }, 1000);
       playBeep(980, 0.06, 0.07);
-      showToast('Recording vintage reel...');
+      showToast(
+        isSlomo
+          ? `Recording Slo-Mo (${targetFps}fps → ${capturedSlomoSpeed}×)`
+          : `Recording ${targetFps}fps · ${eng.pro.cinemaVideo.shutterAngle}°`
+      );
     } catch {
+      if (micStreamRef.current) {
+        micStreamRef.current.getTracks().forEach((t) => t.stop());
+        micStreamRef.current = null;
+      }
       showToast('Could not start video recording');
     }
-  }, [playBeep, setTrackTorch, showToast]);
+  }, [addCapture, playBeep, setTrackTorch, showToast, startTimelapseRecording]);
 
-  const startLongExposure = useCallback(() => {
-    const comp = engineRef.current.computational;
-    if (comp.leActive) {
-      comp.leActive = false;
-      setLeActive(false);
-      executeImmediateShutterCapture();
+  const updatePanoPreviewUi = useCallback((pct: number) => {
+    const stitcher = panoStitcherRef.current;
+    setPanoStatus({ slices: stitcher.slices, pct });
+    const prevCanvas = panoPreviewCanvasRef.current;
+    const pData = stitcher.getPreviewCanvas();
+    if (prevCanvas && pData) {
+      const ctx = prevCanvas.getContext('2d', { alpha: false });
+      if (ctx) {
+        ctx.fillStyle = '#0b0b0c';
+        ctx.fillRect(0, 0, prevCanvas.width, prevCanvas.height);
+        const drawW = Math.min(prevCanvas.width, Math.round((pData.width / stitcher.maxW) * prevCanvas.width));
+        ctx.drawImage(pData.canvas, 0, 0, pData.width, pData.height, 0, 0, Math.max(8, drawW), prevCanvas.height);
+      }
+    }
+  }, []);
+
+  const cancelPanorama = useCallback(() => {
+    if (!panoStitcherRef.current.active) return;
+    panoStitcherRef.current.reset();
+    setPanoActive(false);
+    setPanoStatus({ slices: 0, pct: 0 });
+    showToast('Panorama cancelled');
+  }, [showToast]);
+
+  const finishPanorama = useCallback(() => {
+    const stitcher = panoStitcherRef.current;
+    if (!stitcher.active) return;
+    const panoCanvas = stitcher.exportCroppedCanvas();
+    const totalSlices = stitcher.slices;
+    stitcher.reset();
+    setPanoActive(false);
+    setPanoStatus({ slices: 0, pct: 0 });
+    if (!panoCanvas) {
+      showToast('Panorama capture empty');
       return;
     }
-    comp.leActive = true;
-    comp.leStart = performance.now();
-    comp.leDurationMs =
-      engineRef.current.pro.longExposure.duration === 'bulb'
-        ? 60000
-        : parseFloat(engineRef.current.pro.longExposure.duration) * 1000;
-    comp.leAccR = null;
-    comp.leFrames = 0;
-    setLeActive(true);
-    showToast('Long Exposure integrating...');
-  }, [executeImmediateShutterCapture, showToast]);
+    setFlashActive(true);
+    setTimeout(() => setFlashActive(false), 95);
+    playBeep(1120, 0.06, 0.07);
+    const meta = buildCurrentExposureMeta();
+    const url = panoCanvas.toDataURL('image/png');
+    const filmCode = FILTER_CATALOG.find((f) => f.id === engineRef.current.mode)?.code || 'PANO';
+    const item: CaptureItem = {
+      id: Date.now(),
+      timestamp: new Date().toLocaleTimeString(),
+      kind: 'photo',
+      primaryUrl: url,
+      frames: [url],
+      isMotion: false,
+      isPano: true,
+      filmCode,
+      exposureMeta: meta,
+    };
+    addCapture(item);
+    showToast(`Panorama stitched (${totalSlices} slices)`);
+  }, [addCapture, buildCurrentExposureMeta, playBeep, showToast]);
+
+  useEffect(() => {
+    panoFinishRef.current = finishPanorama;
+  }, [finishPanorama]);
+
+  const startPanorama = useCallback(() => {
+    const out = outCanvasRef.current;
+    if (!out) return;
+    const sliceW = Math.max(240, Math.min(520, out.width));
+    const sliceH = Math.max(200, Math.round((sliceW * out.height) / Math.max(1, out.width)));
+    const stitcher = panoStitcherRef.current;
+    stitcher.start(sliceW, sliceH);
+    const first = stitcher.processFrame(out, true);
+    panoLastFeedRef.current = performance.now();
+    setPanoActive(true);
+    updatePanoPreviewUi(first.progressPct);
+    playBeep(860, 0.05, 0.06);
+    showToast('Pan slowly right — tap Shutter when done');
+  }, [playBeep, showToast, updatePanoPreviewUi]);
+
+  const capturePanoManualSlice = useCallback(() => {
+    const out = outCanvasRef.current;
+    const stitcher = panoStitcherRef.current;
+    if (!out || !stitcher.active) return;
+    const res = stitcher.processFrame(out, true);
+    panoLastFeedRef.current = performance.now();
+    updatePanoPreviewUi(res.progressPct);
+    if (stitcher.stitchedW >= stitcher.maxW - 12) {
+      finishPanorama();
+    }
+  }, [finishPanorama, updatePanoPreviewUi]);
+
+  const cancelLongExposure = useCallback(() => {
+    const eng = engineRef.current;
+    if (!eng.computational.leActive) return;
+    eng.computational.leActive = false;
+    eng.leHardwareWaitOnly = false;
+    eng.leIsBulb = false;
+    leFinalizingRef.current = false;
+    lePlanRef.current = null;
+    leAccumulatorRef.current.reset();
+    setLeActive(false);
+    showToast('Exposure cancelled');
+  }, [showToast]);
+
+  const finalizeLongExposure = useCallback(() => {
+    const eng = engineRef.current;
+    if (!eng.computational.leActive || leFinalizingRef.current) return;
+    leFinalizingRef.current = true;
+
+    const plan = lePlanRef.current;
+    const elapsedMs = Math.max(60, performance.now() - eng.computational.leStart);
+    const compMode = !eng.leHardwareWaitOnly;
+    const frameCount = leAccumulatorRef.current.frameCount;
+    const alignedCount = leAccumulatorRef.current.alignedCount;
+
+    eng.computational.leActive = false;
+    eng.leHardwareWaitOnly = false;
+    eng.leIsBulb = false;
+    setLeActive(false);
+
+    const capCanvas = captureCanvasRef.current;
+    if (!capCanvas || !plan) {
+      leAccumulatorRef.current.reset();
+      leFinalizingRef.current = false;
+      return;
+    }
+
+    const shutterDisplay = plan.isBulb
+      ? `BULB ${(elapsedMs / 1000).toFixed(1)}s`
+      : plan.option.label;
+
+    const meta = buildCurrentExposureMeta({
+      shutterLabel: shutterDisplay,
+      shutterSec: Number((elapsedMs / 1000).toFixed(2)),
+      method: plan.method,
+      methodLabel: plan.detailLabel,
+      framesAccumulated: compMode ? frameCount : 1,
+      alignedFrames: compMode ? alignedCount : 0,
+    });
+
+    if (compMode && frameCount > 0) {
+      const finishedRaw = leAccumulatorRef.current.finishToCanvas(elapsedMs);
+      if (finishedRaw) {
+        const exportWork = document.createElement('canvas');
+        exportWork.width = finishedRaw.width;
+        exportWork.height = finishedRaw.height;
+        exportWork.getContext('2d')?.drawImage(finishedRaw, 0, 0);
+        gradeSensorCanvas(exportWork);
+
+        setFlashActive(true);
+        setTimeout(() => setFlashActive(false), 95);
+        playBeep(1120, 0.06, 0.07);
+        renderCleanExportFrame(capCanvas, false, false, exportWork);
+        saveCapturedCanvas(
+          capCanvas,
+          `${shutterDisplay} (${plan.badge} · ${frameCount}f) captured`,
+          meta,
+          true
+        );
+        leAccumulatorRef.current.reset();
+        lePlanRef.current = null;
+        leFinalizingRef.current = false;
+        return;
+      }
+    }
+
+    // Hardware sensor long exposure (single exposed frame after shutter duration)
+    leAccumulatorRef.current.reset();
+    lePlanRef.current = null;
+    leFinalizingRef.current = false;
+    executeImmediateShutterCapture(meta, true);
+  }, [
+    buildCurrentExposureMeta,
+    executeImmediateShutterCapture,
+    gradeSensorCanvas,
+    playBeep,
+    renderCleanExportFrame,
+    saveCapturedCanvas,
+  ]);
+
+  useEffect(() => {
+    leFinalizeRef.current = finalizeLongExposure;
+  }, [finalizeLongExposure]);
+
+  const startLongExposure = useCallback(
+    (overridePlan?: ExposurePlan) => {
+      const eng = engineRef.current;
+      const comp = eng.computational;
+      if (comp.leActive) {
+        if (eng.leIsBulb) {
+          finalizeLongExposure();
+        } else {
+          cancelLongExposure();
+        }
+        return;
+      }
+
+      const rawOpt = findShutterOption(eng.pro.longExposure.duration);
+      const effectiveOpt =
+        rawOpt.id === 'auto' ? findShutterOption('2') : rawOpt;
+      const plan = overridePlan || resolveExposurePlan(effectiveOpt, eng.exposureCaps);
+
+      if (rawOpt.id === 'auto') {
+        setPro((p) => ({ ...p, longExposure: { ...p.longExposure, duration: effectiveOpt.id } }));
+      }
+
+      const out = outCanvasRef.current;
+      const { sw, sh } = getSourceDims();
+      const targetAspect = getTargetAspect(sw, sh, eng.pro.aspectRatio, eng.mode);
+      const maxAccDim = 720;
+      let accW = Math.min(maxAccDim, Math.max(360, out?.width || 480));
+      let accH = Math.round(accW / targetAspect);
+      if (accH > maxAccDim) {
+        accH = maxAccDim;
+        accW = Math.round(accH * targetAspect);
+      }
+      accW = Math.max(160, accW);
+      accH = Math.max(120, accH);
+
+      if (!leSampleCanvasRef.current) leSampleCanvasRef.current = document.createElement('canvas');
+      if (!lePreviewCanvasRef.current) lePreviewCanvasRef.current = document.createElement('canvas');
+      leSampleCanvasRef.current.width = accW;
+      leSampleCanvasRef.current.height = accH;
+      lePreviewCanvasRef.current.width = accW;
+      lePreviewCanvasRef.current.height = accH;
+
+      leFinalizingRef.current = false;
+      lePlanRef.current = plan;
+      leLastSampleTimeRef.current = 0;
+      leLastVideoTimeRef.current = -1;
+      leLastProgressUiRef.current = 0;
+
+      const isHwWaitOnly = !plan.usesComputationalAccumulation && plan.method === 'hardware';
+      eng.leIsBulb = plan.isBulb;
+      eng.leHardwareWaitOnly = isHwWaitOnly;
+
+      if (!isHwWaitOnly) {
+        leAccumulatorRef.current.start(
+          accW,
+          accH,
+          eng.pro.longExposure.blendMode,
+          eng.pro.longExposure.alignFrames
+        );
+      } else {
+        leAccumulatorRef.current.reset();
+      }
+
+      comp.leActive = true;
+      comp.leStart = performance.now();
+      comp.leDurationMs = Math.max(65, plan.targetDurationMs);
+      comp.leFrames = 0;
+
+      setLeActive(true);
+      setLeProgress({
+        pct: 0,
+        label: plan.isBulb ? 'BULB 0.0s' : `0.0s / ${plan.option.label}`,
+        badge: plan.badge,
+        isBulb: plan.isBulb,
+        frames: 0,
+      });
+      playBeep(860, 0.05, 0.06);
+      showToast(
+        plan.isBulb
+          ? `Bulb Shutter Open (${plan.badge})`
+          : `Exposing ${plan.option.label} (${plan.badge})`
+      );
+    },
+    [cancelLongExposure, finalizeLongExposure, getSourceDims, getTargetAspect, playBeep, showToast]
+  );
+
+  const handleSelectShutterSpeed = useCallback(
+    async (speedId: ShutterSpeedId) => {
+      if (engineRef.current.computational.leActive) {
+        cancelLongExposure();
+      }
+      setPro((p) => ({
+        ...p,
+        longExposure: { ...p.longExposure, duration: speedId },
+      }));
+      const opt = findShutterOption(speedId);
+      const caps = engineRef.current.exposureCaps;
+      if (engineRef.current.inputType === 'webcam' && webcamStreamRef.current) {
+        const track = webcamStreamRef.current.getVideoTracks()[0];
+        const hwRes = await applyHardwareShutterConstraint(track, opt, caps);
+        hwExposureAppliedUsRef.current = hwRes.actualUs;
+      } else {
+        hwExposureAppliedUsRef.current = null;
+      }
+      const plan = resolveExposurePlan(opt, caps);
+      showToast(
+        speedId === 'auto'
+          ? 'Shutter: Auto'
+          : `Shutter ${opt.label} · ${plan.badge}`
+      );
+    },
+    [cancelLongExposure, showToast]
+  );
 
   const handleShutterAction = useCallback(() => {
+    const eng = engineRef.current;
     if (captureKind === 'video') {
       if (isRecording) stopVideoRecording();
-      else startVideoRecording();
+      else void startVideoRecording();
       return;
     }
 
-    const timerSec = pro.customTimerSec > 0 ? pro.customTimerSec : pro.timerSec;
+    if (eng.dialMode === 'pano') {
+      if (panoStitcherRef.current.active) {
+        finishPanorama();
+      } else {
+        startPanorama();
+      }
+      return;
+    }
+
+    if (eng.computational.leActive) {
+      if (eng.leIsBulb) {
+        finalizeLongExposure();
+      }
+      return;
+    }
+
+    const shutterOpt = findShutterOption(eng.pro.longExposure.duration);
+    const plan = resolveExposurePlan(shutterOpt, eng.exposureCaps);
+    const shouldRunTimedExposure =
+      shutterOpt.id !== 'auto' &&
+      (plan.usesComputationalAccumulation ||
+        (plan.method === 'hardware' && (shutterOpt.seconds ?? 0) >= 0.15));
+
+    const dispatchCapture = () => {
+      if (shouldRunTimedExposure) {
+        startLongExposure(plan);
+      } else {
+        const meta = buildCurrentExposureMeta();
+        executeImmediateShutterCapture(meta, false);
+      }
+    };
+
+    const timerSec = pro.timerSec;
     if (timerSec > 0) {
       if (countdownTimerRef.current) clearInterval(countdownTimerRef.current);
       let rem = Math.max(1, Math.round(timerSec));
@@ -816,19 +1587,23 @@ export default function App() {
           if (countdownTimerRef.current) clearInterval(countdownTimerRef.current);
           countdownTimerRef.current = null;
           setCountdownVal(null);
-          executeImmediateShutterCapture();
+          dispatchCapture();
         }
       }, 1000);
     } else {
-      executeImmediateShutterCapture();
+      dispatchCapture();
     }
   }, [
+    buildCurrentExposureMeta,
     captureKind,
     executeImmediateShutterCapture,
+    finalizeLongExposure,
+    finishPanorama,
     isRecording,
     playBeep,
-    pro.customTimerSec,
     pro.timerSec,
+    startLongExposure,
+    startPanorama,
     startVideoRecording,
     stopVideoRecording,
   ]);
@@ -853,6 +1628,10 @@ export default function App() {
           const sctx = sc.getContext('2d', { willReadFrequently: true });
           sctx?.drawImage(img, 0, 0, sc.width, sc.height);
           engineRef.current.inputType = 'image';
+          const imgCaps = createDefaultCameraExposureCapabilities('image');
+          engineRef.current.exposureCaps = imgCaps;
+          setExposureCaps(imgCaps);
+          hwExposureAppliedUsRef.current = null;
           const pupils = detectPupils(sc);
           engineRef.current.eyes.lx = pupils.lx;
           engineRef.current.eyes.ly = pupils.ly;
@@ -978,7 +1757,7 @@ export default function App() {
             }
 
             const fc = eng.focusCrop;
-            const isCenteredAnchor = Math.hypot(fc.anchorX - 0.5, fc.anchorY - 0.5) < 0.06;
+            const isCenteredAnchor = Math.hypot(fc.anchorX - 0.5, fc.anchorY - 0.5) <= 0.08;
             const hwCovered =
               eng.inputType === 'webcam' && eng.hardwareZoom.supported && isCenteredAnchor
                 ? Math.min(eng.pro.zoom, eng.hardwareZoom.max)
@@ -1033,6 +1812,83 @@ export default function App() {
               fxCtx.drawImage(srcC, cropX, cropY, cropW, cropH, 0, 0, workW, workH);
             }
 
+            // Full-resolution Long Exposure Accumulation & Live Progressive Preview
+            if (eng.computational.leActive) {
+              const elapsed = now - eng.computational.leStart;
+              const acc = leAccumulatorRef.current;
+
+              if (!eng.leHardwareWaitOnly) {
+                const vid = webcamVideoRef.current;
+                const isWebcam = eng.inputType === 'webcam' && vid && vid.readyState >= 2;
+                const vidTimeChanged = isWebcam ? vid.currentTime !== leLastVideoTimeRef.current : false;
+                const timeElapsedSinceSample = now - leLastSampleTimeRef.current;
+                const shouldSample =
+                  acc.frameCount === 0 ||
+                  (isWebcam ? vidTimeChanged || timeElapsedSinceSample >= 50 : timeElapsedSinceSample >= 36);
+
+                if (shouldSample && leSampleCanvasRef.current) {
+                  const scAcc = leSampleCanvasRef.current;
+                  const sCtxAcc = scAcc.getContext('2d', { willReadFrequently: true });
+                  if (sCtxAcc) {
+                    sCtxAcc.save();
+                    if (isMirrored && isWebcam) {
+                      sCtxAcc.translate(scAcc.width, 0);
+                      sCtxAcc.scale(-1, 1);
+                    }
+                    if (isWebcam && vid) {
+                      sCtxAcc.drawImage(vid, cropX, cropY, cropW, cropH, 0, 0, scAcc.width, scAcc.height);
+                    } else {
+                      sCtxAcc.drawImage(srcC, cropX, cropY, cropW, cropH, 0, 0, scAcc.width, scAcc.height);
+                    }
+                    sCtxAcc.restore();
+                    if (isWebcam && vid) leLastVideoTimeRef.current = vid.currentTime;
+                    leLastSampleTimeRef.current = now;
+                    const accImg = sCtxAcc.getImageData(0, 0, scAcc.width, scAcc.height);
+                    acc.pushFrame(accImg.data);
+                    eng.computational.leFrames = acc.frameCount;
+
+                    if (lePreviewCanvasRef.current && acc.frameCount > 0) {
+                      const prevCanvas = lePreviewCanvasRef.current;
+                      const pCtx = prevCanvas.getContext('2d', { willReadFrequently: true });
+                      if (pCtx) {
+                        const pImg = pCtx.createImageData(prevCanvas.width, prevCanvas.height);
+                        acc.renderComposite(pImg.data, elapsed);
+                        pCtx.putImageData(pImg, 0, 0);
+                      }
+                    }
+                  }
+                }
+
+                if (lePreviewCanvasRef.current && acc.frameCount > 0) {
+                  fxCtx.drawImage(lePreviewCanvasRef.current, 0, 0, workW, workH);
+                }
+              }
+
+              if (now - leLastProgressUiRef.current >= 75) {
+                leLastProgressUiRef.current = now;
+                const plan = lePlanRef.current;
+                const dur = Math.max(1, eng.computational.leDurationMs);
+                setLeProgress({
+                  pct: eng.leIsBulb ? Math.min(100, ((elapsed % 4000) / 4000) * 100) : Math.min(100, (elapsed / dur) * 100),
+                  label: eng.leIsBulb
+                    ? `BULB ${(elapsed / 1000).toFixed(1)}s`
+                    : `${(elapsed / 1000).toFixed(1)}s / ${plan?.option.label || ''}`,
+                  badge: plan?.badge || 'COMP',
+                  isBulb: eng.leIsBulb,
+                  frames: acc.frameCount,
+                });
+              }
+
+              const readyToFinish =
+                !eng.leIsBulb &&
+                elapsed >= eng.computational.leDurationMs &&
+                (eng.leHardwareWaitOnly || acc.frameCount >= 2);
+              const bulbTimedOut = eng.leIsBulb && elapsed >= 60000;
+              if (readyToFinish || bulbTimedOut) {
+                leFinalizeRef.current?.();
+              }
+            }
+
             const rawImg = fxCtx.getImageData(0, 0, workW, workH);
             const sData = rawImg.data;
             let outImg = workImgRef.current;
@@ -1080,6 +1936,7 @@ export default function App() {
             const gazeAmpX = E.gazeX * eng.studio.gazeRange * 0.016;
             const gazeAmpY = E.gazeY * eng.studio.gazeRange * 0.011;
             const useEyeWarp =
+              !eng.computational.leActive &&
               eng.inputType !== 'webcam' &&
               (Math.abs(gazeAmpX) > 1e-5 || Math.abs(gazeAmpY) > 1e-5 || E.blink > 0.01);
 
@@ -1192,29 +2049,7 @@ export default function App() {
                     eng.pro.retroShiftIntensity
                   );
 
-            applyCinemaProPreEffects(
-              oData,
-              workW,
-              workH,
-              now,
-              effPro,
-              eng.computational,
-              () => {
-                eng.computational.leActive = false;
-                setLeActive(false);
-                executeImmediateShutterCapture();
-              },
-              (elapsed, duration, frames) => {
-                setLeProgress({
-                  pct: Math.min(100, (elapsed / duration) * 100),
-                  label:
-                    eng.pro.longExposure.duration === 'bulb'
-                      ? `BULB ${(elapsed / 1000).toFixed(1)}s (${frames}f)`
-                      : `LONG EXP ${(elapsed / 1000).toFixed(1)}s`,
-                });
-              },
-              eng.mode
-            );
+            applyCinemaProPreEffects(oData, workW, workH, now, effPro, eng.computational, eng.mode);
 
             workCtx.putImageData(outImg, 0, 0);
 
@@ -1242,6 +2077,18 @@ export default function App() {
 
             applyPostOverlaysAndCinemaFx(outCtx, out, w, h, now, eng.fx, effPro);
             outCtx.restore();
+
+            // Feed clean graded canvas (pre-guides) to active Panorama stitcher
+            if (panoStitcherRef.current.active && now - panoLastFeedRef.current >= 85) {
+              panoLastFeedRef.current = now;
+              const pRes = panoStitcherRef.current.processFrame(out, false);
+              if (pRes.stitched) {
+                updatePanoPreviewUi(pRes.progressPct);
+                if (panoStitcherRef.current.stitchedW >= panoStitcherRef.current.maxW - 12) {
+                  panoFinishRef.current?.();
+                }
+              }
+            }
 
             // Sample Motion Photo pre-shutter frames strictly when in MOTION PHOTO mode
             const motionBuffering = eng.dialMode === 'motion_photo' && !eng.isRecording;
@@ -1298,6 +2145,17 @@ export default function App() {
               false
             );
 
+            // Blackmagic Pro Video Scopes (Viewfinder-only: Focus Peaking, Exposure Zebras, Live Histogram)
+            const isCinemaDial =
+              eng.dialMode === 'video' || eng.dialMode === 'slomo' || eng.dialMode === 'timelapse';
+            if (isCinemaDial) {
+              renderFocusPeakingAndZebras(outCtx, workC, w, h, now, effPro.cinemaVideo);
+              if (effPro.cinemaVideo.showHistogram && histCanvasRef.current && now - histLastDrawRef.current >= 85) {
+                histLastDrawRef.current = now;
+                drawLiveHistogram(histCanvasRef.current, workC);
+              }
+            }
+
             // Matrix overlay
             if (eng.studio.matrixMode !== 'off' && eng.matrix.activeType !== 'idle') {
               const fontSize = Math.max(11, Math.floor(w / Math.max(24, eng.matrix.cols)));
@@ -1346,9 +2204,29 @@ export default function App() {
       window.removeEventListener('resize', onResize);
       vid.removeEventListener('loadedmetadata', onResize);
       ro?.disconnect();
+      if (recTimerRef.current) clearInterval(recTimerRef.current);
+      if (timelapseTimerRef.current) clearInterval(timelapseTimerRef.current);
+      if (countdownTimerRef.current) clearInterval(countdownTimerRef.current);
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      if (focusHudTimerRef.current) clearTimeout(focusHudTimerRef.current);
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        try {
+          mediaRecorderRef.current.stop();
+        } catch {
+          // ignore
+        }
+      }
+      if (micStreamRef.current) {
+        micStreamRef.current.getTracks().forEach((t) => t.stop());
+        micStreamRef.current = null;
+      }
+      for (const u of blobUrlsRef.current) {
+        URL.revokeObjectURL(u);
+      }
+      blobUrlsRef.current.clear();
       stopLiveWebcam(true);
     };
-  }, [executeImmediateShutterCapture, getSourceDims, getTargetAspect, stopLiveWebcam, syncCanvasDimensions]);
+  }, [executeImmediateShutterCapture, getSourceDims, getTargetAspect, stopLiveWebcam, syncCanvasDimensions, updatePanoPreviewUi]);
 
   // Keyboard shortcuts
   useEffect(() => {
@@ -1382,21 +2260,30 @@ export default function App() {
   };
 
   const handleSelectDialMode = (nextDial: CameraDialMode) => {
+    if (nextDial === dialMode) return;
+    if (isRecording) stopVideoRecording();
+    if (engineRef.current.computational.leActive) cancelLongExposure();
+    if (panoStitcherRef.current.active) cancelPanorama();
+
     setDialMode(nextDial);
-    if (nextDial === 'video') {
+    if (nextDial === 'video' || nextDial === 'slomo' || nextDial === 'timelapse') {
       setCaptureKind('video');
-      setStudio((s) => ({ ...s, shutter: 100 }));
-      showToast('Video Mode');
+      void applyCinemaTrackConstraints(nextDial, pro.cinemaVideo.fps, pro.cinemaVideo.shutterAngle);
+      showToast(
+        nextDial === 'timelapse'
+          ? `Time-Lapse Mode (${pro.cinemaVideo.timelapseIntervalSec}s)`
+          : nextDial === 'slomo'
+          ? `Slo-Mo Mode (${pro.cinemaVideo.slomoSpeed}×)`
+          : `Pro Video (${pro.cinemaVideo.fps}fps · ${pro.cinemaVideo.shutterAngle}°)`
+      );
     } else if (nextDial === 'motion_photo') {
-      if (isRecording) stopVideoRecording();
       setCaptureKind('photo');
-      setStudio((s) => ({ ...s, shutter: 100 }));
-      setPro((p) => ({ ...p, motionPhoto: true }));
       showToast('Motion Photo On');
-    } else {
-      if (isRecording) stopVideoRecording();
+    } else if (nextDial === 'pano') {
       setCaptureKind('photo');
-      setStudio((s) => ({ ...s, shutter: 100 }));
+      showToast('Panorama Mode');
+    } else {
+      setCaptureKind('photo');
       showToast('Photo Mode');
     }
   };
@@ -1447,7 +2334,8 @@ export default function App() {
     const targetIso = preset.isoGrain || 400;
     const isoGrainMap = computeGrainFromIso(targetIso);
 
-    setMode(preset.mode);
+    const validMode = FILTER_CATALOG.some((f) => f.id === preset.mode) ? preset.mode : 'original';
+    setMode(validMode);
     setStyleId(preset.styleId || 'standard');
     setWbPreset(wbKey);
     setStudio((s) => ({ ...s, wbKelvin: wb.kelvin, wbTint: wb.tint }));
@@ -1483,7 +2371,8 @@ export default function App() {
         grid4x4: prev.grid4x4,
         multiGrid: prev.multiGrid,
         timerSec: prev.timerSec,
-        motionPhoto: prev.motionPhoto,
+        retinaFlashIntensity: prev.retinaFlashIntensity,
+        cinemaVideo: prev.cinemaVideo,
         isoGrain: targetIso,
         dateStamp: { ...defPro.dateStamp, on: false },
         ...(preset.pro || {}),
@@ -1543,6 +2432,9 @@ export default function App() {
         bokeh: { ...pro.bokeh },
         miniature: { ...pro.miniature },
         tiltShift: { ...pro.tiltShift },
+        focusStack: pro.focusStack,
+        kaleidoscope: { ...pro.kaleidoscope },
+        mirror: { ...pro.mirror },
         rgbSplit: { ...pro.rgbSplit },
         motionTrails: { ...pro.motionTrails },
         lightTrails: { ...pro.lightTrails },
@@ -1561,6 +2453,121 @@ export default function App() {
     setCustomPresets((prev) => prev.filter((p) => p.id !== id));
     if (activePresetId === id) setActivePresetId(null);
     showToast('Preset deleted');
+  };
+
+  const toggleUniqueEffect = (effectId: UniqueEffectId) => {
+    const meta = UNIQUE_EFFECTS.find((u) => u.id === effectId);
+    setPro((prev) => {
+      const next = { ...prev };
+      let enabledNow = false;
+
+      switch (effectId) {
+        case 'tilt_miniature': {
+          enabledNow = !prev.miniature.on;
+          const pos = Math.round((prev.miniature.orient === 'vertical' ? prev.focusPoint.x : prev.focusPoint.y) * 100);
+          next.miniature = { ...prev.miniature, on: enabledNow, pos, width: 22, blur: 72, softness: 40 };
+          if (enabledNow) {
+            next.tiltShift = { ...prev.tiltShift, on: false };
+            next.focusStack = false;
+          }
+          break;
+        }
+        case 'tilt_radial': {
+          enabledNow = !prev.tiltShift.on;
+          next.tiltShift = {
+            ...prev.tiltShift,
+            on: enabledNow,
+            mode: 'radial',
+            x: Math.round(prev.focusPoint.x * 100),
+            y: Math.round(prev.focusPoint.y * 100),
+            area: 26,
+            trans: 42,
+            blur: 68,
+          };
+          if (enabledNow) {
+            next.miniature = { ...prev.miniature, on: false };
+            next.focusStack = false;
+          }
+          break;
+        }
+        case 'focus_stack': {
+          enabledNow = !prev.focusStack;
+          next.focusStack = enabledNow;
+          if (enabledNow) {
+            next.focusMode = 'sharp';
+            next.portraitBlur = { ...prev.portraitBlur, on: false };
+            next.miniature = { ...prev.miniature, on: false };
+            next.tiltShift = { ...prev.tiltShift, on: false };
+            next.bokeh = { ...prev.bokeh, on: false };
+          }
+          break;
+        }
+        case 'motion_trails': {
+          enabledNow = !prev.motionTrails.on;
+          engineRef.current.computational.mtR = null;
+          next.motionTrails = { ...prev.motionTrails, on: enabledNow, length: 82, intensity: 74 };
+          break;
+        }
+        case 'light_trails': {
+          enabledNow = !prev.lightTrails.on;
+          engineRef.current.computational.ltR = null;
+          next.lightTrails = { ...prev.lightTrails, on: enabledNow, length: 92, threshold: 155, brightness: 88 };
+          break;
+        }
+        case 'prism_split': {
+          enabledNow = !prev.rgbSplit.on;
+          next.rgbSplit = { ...prev.rgbSplit, on: enabledNow, dist: 16, angle: 22, intensity: 85 };
+          break;
+        }
+        case 'fisheye_lens': {
+          enabledNow = !prev.fisheye.on;
+          next.fisheye = { ...prev.fisheye, on: enabledNow, strength: 62, cx: 50, cy: 50 };
+          break;
+        }
+        case 'star_bokeh': {
+          enabledNow = !prev.bokeh.on;
+          next.bokeh = { ...prev.bokeh, on: enabledNow, shape: 'starburst', intensity: 68, size: 18, softness: 45 };
+          next.portraitBlur = { ...prev.portraitBlur, on: enabledNow, blur: 58, radius: 52 };
+          if (enabledNow) next.focusStack = false;
+          break;
+        }
+        case 'kaleidoscope_prism': {
+          enabledNow = !prev.kaleidoscope.on;
+          next.kaleidoscope = { ...prev.kaleidoscope, on: enabledNow, segments: 8, rotation: 0, cx: 50, cy: 50 };
+          break;
+        }
+        case 'mirror_quad': {
+          enabledNow = !prev.mirror.on;
+          next.mirror = { ...prev.mirror, on: enabledNow, mode: 'four_way', x: 50, y: 50 };
+          break;
+        }
+      }
+
+      if (meta) {
+        showToast(`${meta.name}: ${enabledNow ? 'On' : 'Off'}`);
+      }
+      return next;
+    });
+  };
+
+  const clearUniqueEffects = () => {
+    engineRef.current.computational.mtR = null;
+    engineRef.current.computational.ltR = null;
+    setPro((prev) => ({
+      ...prev,
+      focusStack: false,
+      miniature: { ...prev.miniature, on: false },
+      tiltShift: { ...prev.tiltShift, on: false },
+      motionTrails: { ...prev.motionTrails, on: false },
+      lightTrails: { ...prev.lightTrails, on: false },
+      rgbSplit: { ...prev.rgbSplit, on: false },
+      fisheye: { ...prev.fisheye, on: false },
+      bokeh: { ...prev.bokeh, on: false },
+      portraitBlur: { ...prev.portraitBlur, on: false },
+      kaleidoscope: { ...prev.kaleidoscope, on: false },
+      mirror: { ...prev.mirror, on: false },
+    }));
+    showToast('Unique effects cleared');
   };
 
   const resetCameraPreset = () => {
@@ -1593,7 +2600,8 @@ export default function App() {
         grid4x4: prev.grid4x4,
         multiGrid: prev.multiGrid,
         timerSec: prev.timerSec,
-        motionPhoto: prev.motionPhoto,
+        retinaFlashIntensity: prev.retinaFlashIntensity,
+        cinemaVideo: prev.cinemaVideo,
       };
     });
     showToast('Camera reset to Default');
@@ -1685,7 +2693,11 @@ export default function App() {
         onSavePng={() => {
           if (captureCanvasRef.current) {
             renderCleanExportFrame(captureCanvasRef.current);
-            downloadAsset(captureCanvasRef.current, `ascii-cam-${mode}-${Date.now()}.png`);
+            downloadAsset(
+              captureCanvasRef.current,
+              `ascii-cam-${mode}-${Date.now()}.png`,
+              buildCurrentExposureMeta()
+            );
           }
         }}
       />
@@ -1711,7 +2723,177 @@ export default function App() {
         }}
         className="relative flex-1 min-w-0 min-h-[240px] bg-black flex flex-col items-center justify-center px-1 sm:px-3 py-1 overflow-hidden"
       >
-        {/* Subtle LIVE indicator when Motion Photo mode is active */}
+        {/* Blackmagic Camera–Inspired Cinema Telemetry & Scopes HUD (Video / Slo-Mo / Time-Lapse) */}
+        {(dialMode === 'video' || dialMode === 'slomo' || dialMode === 'timelapse') && (
+          <div className="absolute top-2 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/80 backdrop-blur-md border border-white/10 text-[10px] font-mono text-zinc-200 max-w-[calc(100%-16px)] overflow-x-auto no-scrollbar">
+            {dialMode === 'video' && (
+              <button
+                type="button"
+                onClick={() => {
+                  const seq: (24 | 25 | 30 | 60)[] = [24, 25, 30, 60];
+                  const nextFps = seq[(seq.indexOf(pro.cinemaVideo.fps) + 1) % seq.length];
+                  setPro((p) => ({ ...p, cinemaVideo: { ...p.cinemaVideo, fps: nextFps } }));
+                  void applyCinemaTrackConstraints('video', nextFps, pro.cinemaVideo.shutterAngle);
+                }}
+                className="px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20 text-white font-semibold cursor-pointer whitespace-nowrap"
+                title="Cycle Frame Rate"
+              >
+                {pro.cinemaVideo.fps} FPS
+              </button>
+            )}
+            {dialMode === 'slomo' && (
+              <button
+                type="button"
+                onClick={() => {
+                  const nextSpd: 0.5 | 0.25 = pro.cinemaVideo.slomoSpeed === 0.5 ? 0.25 : 0.5;
+                  setPro((p) => ({ ...p, cinemaVideo: { ...p.cinemaVideo, slomoSpeed: nextSpd } }));
+                }}
+                className="px-1.5 py-0.5 rounded bg-[#facc15]/20 text-[#facc15] font-semibold cursor-pointer whitespace-nowrap"
+                title="Toggle Slow Motion Playback Speed"
+              >
+                60FPS→{pro.cinemaVideo.slomoSpeed}×
+              </button>
+            )}
+            {dialMode === 'timelapse' && (
+              <button
+                type="button"
+                onClick={() => {
+                  const seq: (0.5 | 1 | 2 | 5 | 10)[] = [0.5, 1, 2, 5, 10];
+                  const nextInt = seq[(seq.indexOf(pro.cinemaVideo.timelapseIntervalSec) + 1) % seq.length];
+                  setPro((p) => ({ ...p, cinemaVideo: { ...p.cinemaVideo, timelapseIntervalSec: nextInt } }));
+                }}
+                className="px-1.5 py-0.5 rounded bg-[#facc15]/20 text-[#facc15] font-semibold cursor-pointer whitespace-nowrap"
+                title="Cycle Time-Lapse Capture Interval"
+              >
+                {isRecording ? `TL ${tlFramesCount}F` : `INT ${pro.cinemaVideo.timelapseIntervalSec}s`}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                const seq: (90 | 180 | 270 | 360)[] = [90, 180, 270, 360];
+                const nextAng = seq[(seq.indexOf(pro.cinemaVideo.shutterAngle) + 1) % seq.length];
+                setPro((p) => ({ ...p, cinemaVideo: { ...p.cinemaVideo, shutterAngle: nextAng } }));
+                void applyCinemaTrackConstraints(dialMode, pro.cinemaVideo.fps, nextAng);
+              }}
+              className="px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20 text-zinc-200 cursor-pointer whitespace-nowrap"
+              title="Cycle Cinema Shutter Angle"
+            >
+              {pro.cinemaVideo.shutterAngle}°
+            </button>
+            <span className="text-zinc-400 whitespace-nowrap">ISO {Math.round(pro.isoGrain)}</span>
+            {pro.cinemaVideo.showHistogram && (
+              <canvas
+                ref={histCanvasRef}
+                width={68}
+                height={20}
+                className="rounded-sm border border-white/15 shrink-0"
+              />
+            )}
+            <button
+              type="button"
+              onClick={() =>
+                setPro((p) => ({
+                  ...p,
+                  cinemaVideo: { ...p.cinemaVideo, showHistogram: !p.cinemaVideo.showHistogram },
+                }))
+              }
+              className={`px-1.5 py-0.5 rounded cursor-pointer whitespace-nowrap ${
+                pro.cinemaVideo.showHistogram ? 'bg-[#facc15]/20 text-[#facc15]' : 'text-zinc-400 hover:text-white'
+              }`}
+            >
+              HIST
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                setPro((p) => ({
+                  ...p,
+                  cinemaVideo: { ...p.cinemaVideo, focusPeaking: !p.cinemaVideo.focusPeaking },
+                }))
+              }
+              className={`px-1.5 py-0.5 rounded cursor-pointer whitespace-nowrap ${
+                pro.cinemaVideo.focusPeaking ? 'bg-[#facc15]/20 text-[#facc15]' : 'text-zinc-400 hover:text-white'
+              }`}
+            >
+              PEAK
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                setPro((p) => ({
+                  ...p,
+                  cinemaVideo: { ...p.cinemaVideo, zebras: !p.cinemaVideo.zebras },
+                }))
+              }
+              className={`px-1.5 py-0.5 rounded cursor-pointer whitespace-nowrap ${
+                pro.cinemaVideo.zebras ? 'bg-[#ef4444]/25 text-[#fca5a5]' : 'text-zinc-400 hover:text-white'
+              }`}
+            >
+              ZEBRA
+            </button>
+            {dialMode === 'video' && (
+              <button
+                type="button"
+                onClick={() =>
+                  setPro((p) => ({
+                    ...p,
+                    cinemaVideo: { ...p.cinemaVideo, recordAudio: !p.cinemaVideo.recordAudio },
+                  }))
+                }
+                className={`px-1.5 py-0.5 rounded cursor-pointer whitespace-nowrap ${
+                  pro.cinemaVideo.recordAudio ? 'bg-[#22c55e]/20 text-[#86efac]' : 'text-zinc-500 hover:text-white'
+                }`}
+              >
+                MIC
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Panorama Live Strip & Guidance Overlay */}
+        {dialMode === 'pano' && (
+          <div className="absolute top-2 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2.5 px-3 py-1.5 rounded-full bg-black/80 backdrop-blur-md border border-white/10 text-[10px] font-mono text-zinc-200 max-w-[calc(100%-20px)]">
+            {!panoActive ? (
+              <span className="text-[#facc15] whitespace-nowrap">Tap Shutter · Pan steadily right →</span>
+            ) : (
+              <>
+                <canvas
+                  ref={panoPreviewCanvasRef}
+                  width={128}
+                  height={24}
+                  className="rounded-sm border border-white/20 bg-zinc-950 shrink-0"
+                />
+                <span className="text-[#facc15] whitespace-nowrap">
+                  {panoStatus.slices}f · {Math.round(panoStatus.pct)}%
+                </span>
+                <button
+                  type="button"
+                  onClick={capturePanoManualSlice}
+                  className="px-2 py-0.5 rounded-full bg-white/15 hover:bg-white/25 text-white cursor-pointer whitespace-nowrap"
+                >
+                  + Slice
+                </button>
+                <button
+                  type="button"
+                  onClick={finishPanorama}
+                  className="px-2 py-0.5 rounded-full bg-[#facc15] text-black font-semibold cursor-pointer whitespace-nowrap"
+                >
+                  Done
+                </button>
+                <button
+                  type="button"
+                  onClick={cancelPanorama}
+                  className="text-zinc-400 hover:text-white underline cursor-pointer whitespace-nowrap"
+                >
+                  Cancel
+                </button>
+              </>
+            )}
+          </div>
+        )}
+
+        {/* Subtle LIVE indicator strictly when Motion Photo mode is active */}
         {dialMode === 'motion_photo' && !pro.falseColor && (
           <div className="absolute top-2.5 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-black/65 backdrop-blur-sm text-[10px] font-semibold tracking-[0.12em] uppercase text-[#facc15] pointer-events-none">
             <span className="w-1.5 h-1.5 rounded-full bg-[#facc15] animate-pulse" />
@@ -1721,7 +2903,7 @@ export default function App() {
 
         {/* False Color IRE Legend (shown only when IRE meter is enabled in Optics) */}
         {pro.falseColor && (
-          <div className="absolute top-2.5 left-1/2 -translate-x-1/2 z-20 flex items-center gap-3 px-3 py-1 rounded-full bg-black/75 backdrop-blur-sm text-[10px] font-mono text-zinc-200 whitespace-nowrap overflow-x-auto max-w-[calc(100%-24px)]">
+          <div className="absolute top-11 left-1/2 -translate-x-1/2 z-20 flex items-center gap-3 px-3 py-1 rounded-full bg-black/75 backdrop-blur-sm text-[10px] font-mono text-zinc-200 whitespace-nowrap overflow-x-auto max-w-[calc(100%-24px)]">
             <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-xs bg-[#7c3aed]" />&lt;5%</span>
             <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-xs bg-[#06b6d4]" />25%</span>
             <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-xs bg-[#22c55e]" />50%</span>
@@ -1732,18 +2914,30 @@ export default function App() {
 
         {/* Long Exposure Progress Bar */}
         {leActive && (
-          <div className="absolute top-10 left-1/2 -translate-x-1/2 z-20 flex items-center gap-3 px-3 py-1.5 rounded-full bg-black/80 text-xs font-mono text-[#facc15]">
+          <div className="absolute top-10 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2.5 px-3 py-1.5 rounded-full bg-black/85 border border-white/10 text-xs font-mono text-[#facc15] whitespace-nowrap">
+            <span className="px-1.5 py-0.5 rounded bg-[#facc15]/15 text-[9px] font-semibold">
+              {leProgress.badge}
+            </span>
             <span>{leProgress.label}</span>
-            <div className="w-20 h-1 rounded-full bg-zinc-800 overflow-hidden">
+            {leProgress.frames > 0 && (
+              <span className="text-[10px] text-zinc-300">{leProgress.frames}f</span>
+            )}
+            <div className="w-16 h-1 rounded-full bg-zinc-800 overflow-hidden">
               <div className="h-full bg-[#facc15]" style={{ width: `${leProgress.pct}%` }} />
             </div>
+            {leProgress.isBulb && (
+              <button
+                type="button"
+                onClick={finalizeLongExposure}
+                className="px-2 py-0.5 rounded-full bg-[#facc15] text-black text-[10px] font-semibold cursor-pointer"
+              >
+                Finish
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => {
-                engineRef.current.computational.leActive = false;
-                setLeActive(false);
-              }}
-              className="text-[10px] underline cursor-pointer"
+              onClick={cancelLongExposure}
+              className="text-[10px] text-zinc-300 underline cursor-pointer"
             >
               Cancel
             </button>
@@ -1776,6 +2970,10 @@ export default function App() {
               ...p,
               focusPoint: { x: nx, y: ny },
               tiltShift: { ...p.tiltShift, x: Math.round(nx * 100), y: Math.round(ny * 100) },
+              miniature: {
+                ...p.miniature,
+                pos: Math.round((p.miniature.orient === 'vertical' ? nx : ny) * 100),
+              },
             }));
             revealFocusHud();
           }}
@@ -1815,26 +3013,76 @@ export default function App() {
           </div>
         )}
 
-        {/* Minimal Zoom Selector Strip near bottom edge of preview */}
-        <div ref={hudRef} className="mt-1.5 flex items-center justify-center z-10 px-1">
-          <div className="flex items-center gap-0.5 px-2 py-0.5 rounded-full bg-black/50 backdrop-blur-sm">
-            {pro.zoomShortcuts.map((z) => {
-              const active = Math.abs(pro.zoom - z) < 0.08;
-              return (
-                <button
-                  key={z}
-                  type="button"
-                  onClick={() => setZoomLevel(z)}
-                  className={`h-6 px-2 rounded-full text-[11px] font-mono transition-colors cursor-pointer whitespace-nowrap ${
-                    active ? 'text-[#facc15] font-semibold bg-white/10' : 'text-zinc-400 hover:text-white'
-                  }`}
-                >
-                  {z}×
-                </button>
-              );
-            })}
-            {isLiveCam && hwZoomSupported && (
-              <span className="text-[9px] font-mono text-zinc-500 pl-1">OPT</span>
+        {/* Minimal Zoom & Shutter Duration Selector Strip near bottom edge of preview */}
+        <div ref={hudRef} className="mt-1.5 flex flex-col items-center gap-1 z-10 px-1 max-w-full">
+          {shutterStripOpen && captureKind === 'photo' && dialMode !== 'pano' && (() => {
+            const curOpt = findShutterOption(pro.longExposure.duration);
+            const curPlan = resolveExposurePlan(curOpt, exposureCaps);
+            return (
+              <div className="flex flex-col items-center gap-1 max-w-full">
+                <div className="flex items-center gap-1 px-2 py-1 rounded-full bg-black/80 backdrop-blur-md border border-white/10 overflow-x-auto max-w-[calc(100vw-20px)] no-scrollbar">
+                  {SHUTTER_SPEEDS.map((opt) => {
+                    const active = pro.longExposure.duration === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => void handleSelectShutterSpeed(opt.id)}
+                        className={`h-6 px-2 rounded-full text-[10px] font-mono transition-colors cursor-pointer whitespace-nowrap ${
+                          active
+                            ? 'bg-[#facc15] text-black font-semibold'
+                            : 'text-zinc-300 hover:text-white bg-white/5'
+                        }`}
+                      >
+                        {opt.shortLabel}
+                      </button>
+                    );
+                  })}
+                </div>
+                <span className="text-[9px] font-mono text-zinc-400">
+                  {curPlan.detailLabel} · {exposureCaps.photoCapabilitiesSummary}
+                </span>
+              </div>
+            );
+          })()}
+
+          <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-0.5 px-2 py-0.5 rounded-full bg-black/55 backdrop-blur-sm">
+              {pro.zoomShortcuts.map((z) => {
+                const active = Math.abs(pro.zoom - z) < 0.08;
+                return (
+                  <button
+                    key={z}
+                    type="button"
+                    onClick={() => setZoomLevel(z)}
+                    className={`h-6 px-2 rounded-full text-[11px] font-mono transition-colors cursor-pointer whitespace-nowrap ${
+                      active ? 'text-[#facc15] font-semibold bg-white/10' : 'text-zinc-400 hover:text-white'
+                    }`}
+                  >
+                    {z}×
+                  </button>
+                );
+              })}
+              {isLiveCam && hwZoomSupported && (
+                <span className="text-[9px] font-mono text-zinc-500 pl-1">OPT</span>
+              )}
+            </div>
+
+            {captureKind === 'photo' && dialMode !== 'pano' && (
+              <button
+                type="button"
+                onClick={() => setShutterStripOpen((v) => !v)}
+                className={`h-7 px-2.5 rounded-full text-[10px] font-mono transition-colors cursor-pointer whitespace-nowrap backdrop-blur-sm ${
+                  pro.longExposure.duration !== 'auto'
+                    ? 'bg-[#facc15]/20 text-[#facc15] border border-[#facc15]/40 font-semibold'
+                    : shutterStripOpen
+                    ? 'bg-white/15 text-white'
+                    : 'bg-black/55 text-zinc-300 hover:text-white'
+                }`}
+                title="Shutter Speed / Long Exposure"
+              >
+                {findShutterOption(pro.longExposure.duration).shortLabel}
+              </button>
             )}
           </div>
         </div>
@@ -1875,11 +3123,10 @@ export default function App() {
 
         {/* Front-Facing Warm-Toned Retina Screen Flash */}
         <div
-          className={`fixed inset-0 pointer-events-none z-[70] transition-opacity duration-150 ${
-            retinaFlashActive ? 'opacity-100' : 'opacity-0'
-          }`}
+          className="fixed inset-0 pointer-events-none z-[70] transition-opacity duration-150"
           style={{
-            background: 'radial-gradient(circle at center, #fffaf0 0%, #fff2dc 55%, #ffe6c2 100%)',
+            opacity: retinaFlashActive ? 0.22 + (pro.retinaFlashIntensity / 100) * 0.78 : 0,
+            background: 'radial-gradient(circle at center, #fffaf0 0%, #fff1d8 55%, #ffe2b8 100%)',
           }}
           aria-hidden="true"
         />
@@ -1949,6 +3196,7 @@ export default function App() {
           flashMode={flashMode}
           hdrEnabled={hdrEnabled}
           leActive={leActive}
+          exposureCaps={exposureCaps}
           onClose={() => setActiveDrawer('none')}
           onResetPro={() => {
             engineRef.current.focusCrop.sourceX = 0.5;
@@ -1957,13 +3205,16 @@ export default function App() {
             engineRef.current.focusCrop.anchorY = 0.44;
             engineRef.current.focusCrop.effectiveFocus = { x: 0.5, y: 0.44 };
             setPro(createDefaultProState());
+            void setZoomLevel(1.0);
             showToast('Optics reset');
           }}
           onUpdatePro={(updater) => setPro(updater)}
           onChangeExposure={(ev) => setLight((l) => ({ ...l, exposure: ev }))}
           onChangeIso={handleChangeIso}
           onSetZoom={setZoomLevel}
-          onStartLongExp={startLongExposure}
+          onSelectShutterSpeed={handleSelectShutterSpeed}
+          onStartLongExp={() => startLongExposure()}
+          onCancelLongExp={cancelLongExposure}
           onClearLightTrails={() => {
             engineRef.current.computational.ltR = null;
             showToast('Light trails cleared');
@@ -1971,17 +3222,31 @@ export default function App() {
           onAutoCalibrate={autoCalibrateSubject}
           onCycleFlash={cycleFlashMode}
           onToggleHdr={toggleHdrMode}
+          onChangeCinemaFpsAndAngle={(fps, ang) => void applyCinemaTrackConstraints(dialMode, fps, ang)}
         />
 
         <PresetsDrawer
           open={activeDrawer === 'presets'}
           presets={[...customPresets, ...CAMERA_PRESETS]}
           activePresetId={activePresetId}
+          pro={pro}
           onClose={() => setActiveDrawer('none')}
           onSelectPreset={applyCameraPreset}
           onCreatePreset={createCustomPreset}
           onDeletePreset={deleteCustomPreset}
           onResetPreset={resetCameraPreset}
+          onToggleUniqueEffect={toggleUniqueEffect}
+          onUpdateMiniatureOrient={(orient) =>
+            setPro((p) => ({
+              ...p,
+              miniature: {
+                ...p.miniature,
+                orient,
+                pos: Math.round((orient === 'vertical' ? p.focusPoint.x : p.focusPoint.y) * 100),
+              },
+            }))
+          }
+          onClearUniqueEffects={clearUniqueEffects}
         />
       </main>
 
@@ -1998,11 +3263,19 @@ export default function App() {
         onClose={() => setFilterCarouselOpen(false)}
       />
 
-      {/* BOTTOM CLASSIC IPHONE 6 SHUTTER, 3-MODE DIAL & ENTRY LINKS */}
+      {/* BOTTOM CLASSIC IPHONE 6 SHUTTER, CENTERED MODE DIAL & ENTRY LINKS */}
       <BottomShutterBar
         dialMode={dialMode}
         captureKind={captureKind}
         isRecording={isRecording}
+        leActive={leActive}
+        leIsBulb={leProgress.isBulb}
+        panoActive={panoActive}
+        activeShutterLabel={
+          pro.longExposure.duration !== 'auto'
+            ? findShutterOption(pro.longExposure.duration).shortLabel
+            : undefined
+        }
         captures={captures}
         activePanel={activeBottomPanel}
         onSelectDialMode={handleSelectDialMode}
@@ -2033,7 +3306,7 @@ export default function App() {
         open={galleryOpen}
         captures={captures}
         onClose={() => setGalleryOpen(false)}
-        onDownloadAsset={(url, name) => downloadAsset(url, name)}
+        onDownloadAsset={(url, name, meta) => downloadAsset(url, name, meta)}
         onExportMotionStrip={async (item) => {
           const cap = captureCanvasRef.current;
           if (!cap || item.frames.length <= 1) return;
@@ -2041,20 +3314,23 @@ export default function App() {
           const step = Math.max(1, Math.floor(item.frames.length / count));
           const imgs = await Promise.all(
             Array.from({ length: count }, (_, idx) => {
-              return new Promise<HTMLImageElement>((res) => {
+              return new Promise<HTMLImageElement | null>((res) => {
                 const im = new Image();
                 im.onload = () => res(im);
+                im.onerror = () => res(null);
                 im.src = item.frames[Math.min(item.frames.length - 1, idx * step)];
               });
             })
           );
-          const fw = imgs[0].width;
-          const fh = imgs[0].height;
-          cap.width = fw * count;
+          const validImgs = imgs.filter((im): im is HTMLImageElement => Boolean(im && im.width > 0 && im.height > 0));
+          if (validImgs.length === 0) return;
+          const fw = validImgs[0].width;
+          const fh = validImgs[0].height;
+          cap.width = fw * validImgs.length;
           cap.height = fh;
           const cctx = cap.getContext('2d', { alpha: false });
           if (cctx) {
-            imgs.forEach((im, i) => cctx.drawImage(im, i * fw, 0, fw, fh));
+            validImgs.forEach((im, i) => cctx.drawImage(im, i * fw, 0, fw, fh));
             downloadAsset(cap, `ascii-cam-contact-strip-${Date.now()}.png`);
           }
         }}

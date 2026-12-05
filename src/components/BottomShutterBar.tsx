@@ -1,13 +1,17 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { Film } from 'lucide-react';
-import { CaptureItem } from '../types/camera';
+import { CameraDialMode, CaptureItem } from '../types/camera';
 
-export type CameraDialMode = 'photo' | 'video' | 'motion_photo';
+export type { CameraDialMode };
 
 interface BottomShutterBarProps {
   dialMode: CameraDialMode;
   captureKind: 'photo' | 'video';
   isRecording: boolean;
+  leActive?: boolean;
+  leIsBulb?: boolean;
+  panoActive?: boolean;
+  activeShutterLabel?: string;
   captures: CaptureItem[];
   activePanel: 'none' | 'filters' | 'darkroom' | 'optics' | 'presets';
   onSelectDialMode: (mode: CameraDialMode) => void;
@@ -20,15 +24,22 @@ interface BottomShutterBarProps {
 }
 
 const DIAL_MODES: { id: CameraDialMode; label: string }[] = [
-  { id: 'photo', label: 'PHOTO' },
+  { id: 'timelapse', label: 'TIME-LAPSE' },
+  { id: 'slomo', label: 'SLO-MO' },
   { id: 'video', label: 'VIDEO' },
+  { id: 'photo', label: 'PHOTO' },
   { id: 'motion_photo', label: 'MOTION PHOTO' },
+  { id: 'pano', label: 'PANO' },
 ];
 
 export const BottomShutterBar: React.FC<BottomShutterBarProps> = ({
   dialMode,
   captureKind,
   isRecording,
+  leActive = false,
+  leIsBulb = false,
+  panoActive = false,
+  activeShutterLabel,
   captures,
   activePanel,
   onSelectDialMode,
@@ -39,44 +50,64 @@ export const BottomShutterBar: React.FC<BottomShutterBarProps> = ({
   onToggleDarkroom,
   onTogglePresets,
 }) => {
+  const dialScrollRef = useRef<HTMLDivElement | null>(null);
   const isRedShutter = captureKind === 'video';
   const isMotionShutter = dialMode === 'motion_photo';
+  const isPanoMode = dialMode === 'pano';
+
+  // Center the active dial mode directly above the Shutter button (PHOTO sits at center on load)
+  useEffect(() => {
+    const container = dialScrollRef.current;
+    if (!container) return;
+    const activeBtn = container.querySelector<HTMLElement>(`[data-dial-mode="${dialMode}"]`);
+    if (activeBtn) {
+      const targetLeft =
+        activeBtn.offsetLeft + activeBtn.offsetWidth / 2 - container.clientWidth / 2;
+      container.scrollTo({ left: Math.max(0, targetLeft), behavior: 'smooth' });
+    }
+  }, [dialMode]);
 
   return (
     <footer
       aria-label="Camera Shutter and Mode Controls"
-      className="shrink-0 bg-black px-4 sm:px-6 pt-1.5 pb-[max(0.85rem,env(safe-area-inset-bottom))] flex flex-col items-center gap-2.5 select-none"
+      className="shrink-0 bg-black px-3 sm:px-6 pt-1.5 pb-[max(0.85rem,env(safe-area-inset-bottom))] flex flex-col items-center gap-2.5 select-none"
     >
-      {/* Minimal 3-Mode Dial (PHOTO · VIDEO · MOTION PHOTO) */}
-      <div className="w-full max-w-md flex items-end justify-center gap-6 sm:gap-9">
-        {DIAL_MODES.map((m) => {
-          const active = dialMode === m.id;
-          return (
-            <button
-              key={m.id}
-              type="button"
-              onClick={() => onSelectDialMode(m.id)}
-              className="flex flex-col items-center gap-1 py-0.5 cursor-pointer group min-w-0"
-            >
-              <span
-                className={`w-1 h-1 rounded-full transition-opacity duration-150 ${
-                  active ? 'bg-[#facc15] opacity-100' : 'opacity-0'
-                }`}
-              />
-              <span
-                className={`text-[10px] sm:text-[11px] font-semibold tracking-[0.09em] uppercase whitespace-nowrap transition-colors duration-150 ${
-                  active ? 'text-[#facc15]' : 'text-zinc-400 group-hover:text-zinc-200'
-                }`}
+      {/* Centered 6-Mode Dial: TIME-LAPSE · SLO-MO · VIDEO · [PHOTO] · MOTION PHOTO · PANO */}
+      <div className="relative w-full max-w-lg flex items-center justify-center">
+        <div
+          ref={dialScrollRef}
+          className="w-full flex items-end gap-5 sm:gap-7 overflow-x-auto no-scrollbar px-[34%] sm:px-[36%] snap-x"
+        >
+          {DIAL_MODES.map((m) => {
+            const active = dialMode === m.id;
+            return (
+              <button
+                key={m.id}
+                data-dial-mode={m.id}
+                type="button"
+                onClick={() => onSelectDialMode(m.id)}
+                className="flex flex-col items-center gap-1 py-0.5 cursor-pointer group shrink-0 snap-center"
               >
-                {m.label}
-              </span>
-            </button>
-          );
-        })}
+                <span
+                  className={`w-1 h-1 rounded-full transition-opacity duration-150 ${
+                    active ? 'bg-[#facc15] opacity-100' : 'opacity-0'
+                  }`}
+                />
+                <span
+                  className={`text-[10px] sm:text-[11px] font-semibold tracking-[0.09em] uppercase whitespace-nowrap transition-colors duration-150 ${
+                    active ? 'text-[#facc15]' : 'text-zinc-400 group-hover:text-zinc-200'
+                  }`}
+                >
+                  {m.label}
+                </span>
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       {/* Classic 3-Slot Bottom Camera Controls: Gallery · White-Ring Shutter · 3-Circle Filters */}
-      <div className="w-full max-w-md flex items-center justify-between gap-4">
+      <div className="w-full max-w-md flex items-center justify-between gap-4 px-1">
         {/* Left: Square Gallery Thumbnail */}
         <div className="flex-1 flex items-center justify-start min-w-0">
           <button
@@ -99,13 +130,27 @@ export const BottomShutterBar: React.FC<BottomShutterBarProps> = ({
           type="button"
           onClick={onShutterAction}
           className={`w-[68px] h-[68px] rounded-full border-[3.5px] p-[3px] flex items-center justify-center transition-transform duration-150 active:scale-92 cursor-pointer shrink-0 bg-black ${
-            isMotionShutter ? 'border-[#facc15]' : 'border-white'
+            leActive || panoActive
+              ? 'border-[#facc15] animate-pulse'
+              : isMotionShutter
+              ? 'border-[#facc15]'
+              : 'border-white'
           }`}
           title={
             isRedShutter
               ? isRecording
                 ? 'Stop Recording'
-                : 'Start Recording (Space)'
+                : `Start ${dialMode === 'timelapse' ? 'Time-Lapse' : dialMode === 'slomo' ? 'Slo-Mo' : 'Video'} Recording (Space)`
+              : panoActive
+              ? 'Finish Panorama (Space)'
+              : isPanoMode
+              ? 'Start Panorama (Space)'
+              : leActive
+              ? leIsBulb
+                ? 'Finish Bulb Exposure (Space)'
+                : 'Long Exposure In Progress'
+              : activeShutterLabel && activeShutterLabel !== 'AUTO'
+              ? `Capture ${activeShutterLabel} Exposure (Space)`
               : isMotionShutter
               ? 'Capture Motion Photo (Space)'
               : 'Capture Photo (Space)'
@@ -115,6 +160,14 @@ export const BottomShutterBar: React.FC<BottomShutterBarProps> = ({
               ? isRecording
                 ? 'Stop Recording'
                 : 'Start Recording'
+              : panoActive
+              ? 'Finish Panorama'
+              : isPanoMode
+              ? 'Start Panorama'
+              : leActive
+              ? leIsBulb
+                ? 'Finish Bulb Exposure'
+                : 'Long Exposure In Progress'
               : isMotionShutter
               ? 'Capture Motion Photo'
               : 'Capture Photo'
@@ -126,11 +179,23 @@ export const BottomShutterBar: React.FC<BottomShutterBarProps> = ({
                 ? isRecording
                   ? 'w-6 h-6 rounded-[5px] bg-[#ef4444]'
                   : 'w-full h-full rounded-full bg-[#ef4444]'
+                : panoActive
+                ? 'w-6 h-6 rounded-[5px] bg-white'
+                : leActive && leIsBulb
+                ? 'w-6 h-6 rounded-[5px] bg-[#facc15]'
+                : leActive
+                ? 'w-full h-full rounded-full bg-[#facc15]/90'
                 : 'w-full h-full rounded-full bg-white hover:bg-zinc-100'
             }`}
           >
-            {isMotionShutter && !isRedShutter && (
+            {isMotionShutter && !isRedShutter && !leActive && (
               <span className="w-3.5 h-3.5 rounded-full border border-[#eab308]/80" />
+            )}
+            {isRedShutter && !isRecording && dialMode === 'slomo' && (
+              <span className="text-[9px] font-mono font-bold text-white/95 tracking-tight">SLO</span>
+            )}
+            {isRedShutter && !isRecording && dialMode === 'timelapse' && (
+              <span className="text-[9px] font-mono font-bold text-white/95 tracking-tight">TL</span>
             )}
           </span>
         </button>

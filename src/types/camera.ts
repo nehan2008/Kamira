@@ -56,7 +56,6 @@ export interface FilterDefinition {
 export const FILTER_CATALOG: FilterDefinition[] = [
   // Original Unfiltered Camera
   { id: 'original', label: 'Original', category: 'original', tags: ['original'], code: 'RAW' },
-  { id: 'shutter_drag', label: 'Shutter Drag', category: 'cinematic', tags: ['cinematic', 'film', 'retro', 'artistic'], code: 'DRAG' },
 
   // Kodak & Classic Film Stocks
   { id: 'kodak_gold', label: 'Kodak Gold 200', category: 'kodak', tags: ['kodak', 'film', 'warm', 'retro'], code: 'G200' },
@@ -66,10 +65,7 @@ export const FILTER_CATALOG: FilterDefinition[] = [
   { id: 'polaroid79', label: "Polaroid '79", category: 'polaroid', tags: ['polaroid', 'film', 'retro', 'warm'], code: 'P79' },
   { id: 'polaroid_sx70', label: 'Polaroid SX-70', category: 'polaroid', tags: ['polaroid', 'film', 'vintage', 'cool'], code: 'SX70' },
   { id: 'disposable96', label: "Disposable '96", category: 'film', tags: ['film', 'retro', 'vintage'], code: 'D96' },
-  { id: 'vintage', label: 'Vintage Stock', category: 'vintage', tags: ['vintage', 'film', 'retro'], code: 'VNT' },
   { id: 'warm_matte_film', label: 'Warm Matte Film', category: 'film', tags: ['film', 'warm', 'vintage'], code: 'WMF' },
-  { id: 'soft_grain_time_feel', label: 'Soft Grain Feel', category: 'film', tags: ['film', 'vintage', 'retro'], code: 'SGF' },
-  { id: 'lomo', label: 'Lomo LC-A', category: 'film', tags: ['film', 'retro', 'vintage'], code: 'LMO' },
   { id: 'film_grain', label: '35mm Grain', category: 'film', tags: ['film', 'vintage'], code: 'GRN' },
   { id: 'light_leaks', label: 'Light Leaks', category: 'film', tags: ['film', 'warm', 'retro'], code: 'LLK' },
   { id: 'monochrome_film', label: 'Kodak Tri-X 400', category: 'bw', tags: ['bw', 'kodak', 'film'], code: 'TX4' },
@@ -78,8 +74,6 @@ export const FILTER_CATALOG: FilterDefinition[] = [
   { id: 'vhs87', label: "VHS '87 Tracking", category: 'vhs', tags: ['vhs', 'retro', 'vintage'], code: 'V87' },
   { id: 'vhs_hifi', label: 'VHS Hi-Fi', category: 'vhs', tags: ['vhs', 'retro', 'cool'], code: 'HFI' },
   { id: 'vhs_wide', label: 'VHS Widescreen', category: 'vhs', tags: ['vhs', 'cinematic', 'retro'], code: 'VWS' },
-  { id: 'crt_cam', label: 'CRT Tube', category: 'vintage', tags: ['vintage', 'vhs', 'retro', 'cool'], code: 'CRT' },
-  { id: 'blueprint82', label: "Blueprint '82", category: 'cool', tags: ['cool', 'vintage', 'artistic'], code: 'BLU' },
   { id: 'cyberpunk', label: 'Neon Shift', category: 'cool', tags: ['cool', 'artistic'], code: 'CYB' },
   { id: 'neon_shift_stamp', label: 'Neon Timestamp', category: 'retro', tags: ['retro', 'cool', 'artistic'], code: 'NST' },
   { id: 'lockscreen_overlay', label: 'Lockscreen Time', category: 'retro', tags: ['retro', 'cool', 'artistic'], code: 'LOCK' },
@@ -87,14 +81,11 @@ export const FILTER_CATALOG: FilterDefinition[] = [
 
   // Cinematic & Tone
   { id: 'cinematic_teal_amber', label: 'Teal & Amber', category: 'cinematic', tags: ['cinematic', 'cool'], code: 'T&A' },
-  { id: 'cool_slate', label: 'Cool Slate', category: 'cool', tags: ['cool', 'cinematic'], code: 'SLT' },
   { id: 'noir', label: 'Silver Noir', category: 'bw', tags: ['bw', 'cinematic', 'vintage'], code: 'NOR' },
   { id: 'locked_noir', label: 'LOCKED. Noir', category: 'bw', tags: ['bw', 'cinematic'], code: 'LCK' },
-  { id: 'torn_mono_strip', label: 'Torn Mono Strip', category: 'bw', tags: ['bw', 'artistic', 'retro'], code: 'TMS' },
   { id: 'warmth', label: 'Golden Warmth', category: 'warm', tags: ['warm', 'cinematic'], code: 'WRM' },
   { id: 'colour_grading', label: 'Cinema Grade', category: 'cinematic', tags: ['cinematic', 'cool'], code: 'GRD' },
   { id: 'split_toning', label: 'Split Tone', category: 'cinematic', tags: ['cinematic', 'warm', 'cool'], code: 'SPL' },
-  { id: 'hdr_effect', label: 'HDR Tone', category: 'cinematic', tags: ['cinematic'], code: 'HDR' },
   { id: 'tonal_contrast', label: 'Tonal Punch', category: 'cinematic', tags: ['cinematic'], code: 'TON' },
   { id: 'vignette', label: 'Optical Vignette', category: 'cinematic', tags: ['cinematic', 'vintage'], code: 'VIG' },
   { id: 'radial_zoom_blur', label: 'Radial Zoom Blur', category: 'cinematic', tags: ['cinematic', 'artistic', 'retro'], code: 'RZB' },
@@ -113,20 +104,12 @@ export const FILTER_CATALOG: FilterDefinition[] = [
   { id: 'dither_noir', label: 'Dither Noir', category: 'bw', tags: ['bw', 'retro', 'artistic'], code: 'DTH' },
 
   // Artistic
-  { id: 'dreamy_pastel_haze', label: 'Dreamy Pastel Haze', category: 'artistic', tags: ['artistic', 'warm', 'retro'], code: 'DPH' },
-  { id: 'rounded_life_at_card', label: 'Life At Card', category: 'retro', tags: ['retro', 'vintage', 'artistic'], code: 'LFA' },
   { id: 'vertical_name_script', label: 'Script Side Tag', category: 'warm', tags: ['warm', 'retro', 'artistic'], code: 'VNS' },
   { id: 'grunge_frame_stamp', label: 'Grunge Border', category: 'vintage', tags: ['vintage', 'retro', 'artistic'], code: 'GRF' },
-  { id: 'rounded_portrait_time', label: 'Rounded Frame', category: 'warm', tags: ['warm', 'retro', 'polaroid'], code: 'RPT' },
   { id: 'sketch', label: 'Artbook Sketch', category: 'artistic', tags: ['artistic', 'bw'], code: 'SKT' },
-  { id: 'chalkboard', label: 'Chalkboard', category: 'artistic', tags: ['artistic', 'cool'], code: 'CHK' },
   { id: 'claymation', label: "Claymation '93", category: 'artistic', tags: ['artistic', 'retro', 'warm'], code: 'CLY' },
-  { id: 'watercolor', label: 'Watercolor', category: 'artistic', tags: ['artistic', 'warm'], code: 'WTR' },
   { id: 'comic_book', label: 'Comic Ink', category: 'artistic', tags: ['artistic', 'retro'], code: 'CMK' },
-  { id: 'double_exposure', label: 'Double Exposure', category: 'artistic', tags: ['artistic', 'film'], code: 'DBL' },
-  { id: 'dreamy_glow', label: 'Dreamy Glow', category: 'artistic', tags: ['artistic', 'warm'], code: 'GLW' },
   { id: 'lens_blur', label: 'Lens Blur', category: 'artistic', tags: ['artistic', 'cinematic'], code: 'LNS' },
-  { id: 'text_effects', label: 'Editorial Stamp', category: 'artistic', tags: ['artistic', 'film'], code: 'TXT' },
 ];
 
 export const PHOTOGRAPHIC_STYLES = [

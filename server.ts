@@ -30,13 +30,13 @@ function createAiClient() {
 
 const AVAILABLE_MODES = [
   'super8', 'polaroid79', 'disposable96', 'vhs87', 'vhs_hifi', 'vhs_wide',
-  'vintage', 'lomo', 'kodak_gold', 'kodak_portra', 'kodachrome64',
+  'kodak_gold', 'kodak_portra', 'kodachrome64',
   'film_grain', 'light_leaks', 'monochrome_film', 'cinematic_teal_amber',
-  'noir', 'warmth', 'colour_grading', 'split_toning', 'hdr_effect',
-  'tonal_contrast', 'vignette', 'watercolor', 'comic_book', 'dreamy_glow',
-  'mono', 'phosphor', 'amber', 'invert', 'braille', 'sketch', 'chalkboard',
+  'noir', 'warmth', 'colour_grading', 'split_toning',
+  'tonal_contrast', 'vignette', 'comic_book',
+  'mono', 'phosphor', 'amber', 'invert', 'braille', 'sketch',
   'claymation', 'pixel_hush', 'pixel16', 'ps1', 'gameboy', 'dither_noir',
-  'cyberpunk', 'blueprint82', 'crt_cam', 'thermal'
+  'cyberpunk', 'thermal'
 ];
 
 const RETRO_SHIFT_PROFILES = ['off', 'kodachrome_drift', 'super8_celluloid', 'vhs_magnetics', 'chromatic_prism'];

@@ -22,7 +22,7 @@ import { SwipeBottomSheet } from './SwipeBottomSheet';
 interface OpticsDrawerProps {
   open: boolean;
   pro: ProState;
-  isLiveCam: boolean;
+  cameraActive: boolean;
   cameraEv: number;
   aeLocked: boolean;
   exposureStatus: {
@@ -121,7 +121,7 @@ const SectionToggle: React.FC<{
 export const OpticsDrawer: React.FC<OpticsDrawerProps> = ({
   open,
   pro,
-  isLiveCam,
+  cameraActive,
   cameraEv,
   aeLocked,
   exposureStatus,
@@ -239,7 +239,7 @@ export const OpticsDrawer: React.FC<OpticsDrawerProps> = ({
                   )}
                   <button
                     type="button"
-                    disabled={!isLiveCam || !exposureCaps.exposureLockSupported}
+                    disabled={!cameraActive || !exposureCaps.exposureLockSupported}
                     onClick={onToggleAeLock}
                     className={`h-6 px-2 rounded text-[10px] font-mono font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                       aeLocked
@@ -247,8 +247,8 @@ export const OpticsDrawer: React.FC<OpticsDrawerProps> = ({
                         : 'bg-white/10 hover:bg-white/15 text-zinc-200'
                     }`}
                     title={
-                      !isLiveCam
-                        ? 'Start live camera to lock auto-exposure'
+                      !cameraActive
+                        ? 'Camera feed required to lock auto-exposure'
                         : exposureCaps.exposureLockSupported
                         ? aeLocked
                           ? 'Return to continuous Auto Exposure'
@@ -307,9 +307,9 @@ export const OpticsDrawer: React.FC<OpticsDrawerProps> = ({
                 </>
               ) : (
                 <div className="rounded-lg border border-white/10 bg-white/[0.03] px-2.5 py-2 text-[11px] text-zinc-400">
-                  {isLiveCam
+                  {cameraActive
                     ? 'Hardware EV compensation is not exposed by this camera or browser.'
-                    : 'Start live camera to probe hardware EV compensation support.'}
+                    : 'Camera feed inactive — hardware EV compensation unavailable.'}
                 </div>
               )}
 

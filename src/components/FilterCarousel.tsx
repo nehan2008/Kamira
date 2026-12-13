@@ -3,45 +3,73 @@ import {
   FILTER_CATALOG,
   FILTER_CATEGORIES,
   FilterCategory,
+  FilterDefinition,
 } from '../types/camera';
-import { renderAsciiAndBrailleModes, renderVisualModes } from '../engine/filtersAndViewfinder';
 
 interface FilterCarouselProps {
   open: boolean;
   mode: string;
-  isLiveCam: boolean;
-  sourceCanvasRef: React.RefObject<HTMLCanvasElement | null>;
-  webcamVideoRef: React.RefObject<HTMLVideoElement | null>;
-  inputType: 'demo' | 'image' | 'webcam';
-  facingMode: 'user' | 'environment';
   onSelectMode: (modeId: string) => void;
   onClose: () => void;
 }
 
-const ASCII_MODES = new Set(['mono', 'phosphor', 'amber', 'invert', 'braille']);
+interface FilterThumbTileProps {
+  filter: FilterDefinition;
+  active: boolean;
+  onSelect: (modeId: string) => void;
+}
+
+const FilterThumbTile = React.memo<FilterThumbTileProps>(({ filter, active, onSelect }) => {
+  return (
+    <button
+      data-filter-id={filter.id}
+      type="button"
+      onClick={() => onSelect(filter.id)}
+      aria-pressed={active}
+      className="flex flex-col items-center gap-1.5 shrink-0 snap-center cursor-pointer group"
+    >
+      <div
+        className={`w-[66px] h-[66px] sm:w-[72px] sm:h-[72px] rounded-[4px] overflow-hidden bg-[#171715] transition-all duration-150 ${
+          active
+            ? 'ring-2 ring-[#facc15] ring-offset-1 ring-offset-black'
+            : 'ring-1 ring-white/15 group-hover:ring-white/40'
+        }`}
+      >
+        <img
+          src={`/filter-thumbs/${filter.id}.jpg`}
+          alt={filter.label}
+          width={116}
+          height={116}
+          loading="lazy"
+          decoding="async"
+          draggable={false}
+          className="w-full h-full object-cover block select-none"
+        />
+      </div>
+      <span
+        className={`text-[10px] sm:text-[11px] leading-tight max-w-[76px] truncate whitespace-nowrap transition-colors ${
+          active ? 'text-[#facc15] font-semibold' : 'text-zinc-300 group-hover:text-white'
+        }`}
+      >
+        {filter.label}
+      </span>
+    </button>
+  );
+});
+
+FilterThumbTile.displayName = 'FilterThumbTile';
 
 export const FilterCarousel: React.FC<FilterCarouselProps> = ({
   open,
   mode,
-  isLiveCam,
-  sourceCanvasRef,
-  webcamVideoRef,
-  inputType,
-  facingMode,
   onSelectMode,
   onClose,
 }) => {
   const [category, setCategory] = useState<FilterCategory>('all');
-  const [thumbs, setThumbs] = useState<Record<string, string>>({});
   const [mounted, setMounted] = useState(false);
 
   const panelRef = useRef<HTMLDivElement | null>(null);
   const stripRef = useRef<HTMLDivElement | null>(null);
-  const thumbsCacheRef = useRef<{ key: string; map: Record<string, string> }>({ key: '', map: {} });
-  const baseCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const fxCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const effCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const outCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const dragRef = useRef({
     active: false,
@@ -71,7 +99,7 @@ export const FilterCarousel: React.FC<FilterCarouselProps> = ({
     }
   }, [open]);
 
-  // Center active filter into view when opened
+  // Center active filter into view when tray opens or category changes
   useEffect(() => {
     if (!open || !stripRef.current) return;
     const activeEl = stripRef.current.querySelector<HTMLElement>(`[data-filter-id="${mode}"]`);
@@ -148,143 +176,12 @@ export const FilterCarousel: React.FC<FilterCarouselProps> = ({
     };
   }, [open, dismissAnimated]);
 
-  // Generate cached visual preview thumbnails smoothly without stalling slide animations or 60fps viewfinder
-  useEffect(() => {
-    if (!open) return;
-
-    if (!baseCanvasRef.current) baseCanvasRef.current = document.createElement('canvas');
-    if (!fxCanvasRef.current) fxCanvasRef.current = document.createElement('canvas');
-    if (!effCanvasRef.current) effCanvasRef.current = document.createElement('canvas');
-    if (!outCanvasRef.current) outCanvasRef.current = document.createElement('canvas');
-
-    const SIZE = 48;
-    const baseC = baseCanvasRef.current;
-    const fxC = fxCanvasRef.current;
-    const effC = effCanvasRef.current;
-    const outC = outCanvasRef.current;
-    baseC.width = SIZE;
-    baseC.height = SIZE;
-    fxC.width = SIZE;
-    fxC.height = SIZE;
-    outC.width = SIZE;
-    outC.height = SIZE;
-
-    const srcKey = `${inputType}:${facingMode}:${sourceCanvasRef.current?.width || 0}x${sourceCanvasRef.current?.height || 0}`;
-    if (thumbsCacheRef.current.key !== srcKey) {
-      thumbsCacheRef.current = { key: srcKey, map: {} };
-    }
-
-    let cancelled = false;
-    let rafId = 0;
-    let startDelayId: ReturnType<typeof setTimeout> | null = null;
-
-    const captureBaseSnapshot = (): boolean => {
-      const bCtx = baseC.getContext('2d', { willReadFrequently: true });
-      if (!bCtx) return false;
-      const vid = webcamVideoRef.current;
-      const src = sourceCanvasRef.current;
-
-      let sw = 0;
-      let sh = 0;
-      let drawable: CanvasImageSource | null = null;
-      let mirrorX = false;
-
-      if (inputType === 'webcam' && vid && vid.readyState >= 2 && vid.videoWidth > 0) {
-        sw = vid.videoWidth;
-        sh = vid.videoHeight;
-        drawable = vid;
-        mirrorX = facingMode === 'user';
-      } else if (src && src.width > 0 && src.height > 0) {
-        sw = src.width;
-        sh = src.height;
-        drawable = src;
-      }
-
-      if (!drawable || sw <= 0 || sh <= 0) return false;
-
-      const side = Math.min(sw, sh);
-      const sx = (sw - side) * 0.5;
-      const sy = (sh - side) * 0.42;
-
-      bCtx.save();
-      if (mirrorX) {
-        bCtx.translate(SIZE, 0);
-        bCtx.scale(-1, 1);
-      }
-      bCtx.drawImage(drawable, sx, sy, side, side, 0, 0, SIZE, SIZE);
-      bCtx.restore();
-      return true;
-    };
-
-    const runBatchRender = (forceAllVisible = false) => {
-      if (cancelled) return;
-      if (!captureBaseSnapshot()) {
-        rafId = requestAnimationFrame(() => runBatchRender(forceAllVisible));
-        return;
-      }
-
-      const outCtx = outC.getContext('2d', { alpha: false });
-      if (!outCtx) return;
-
-      const queue = forceAllVisible
-        ? visibleFilters
-        : visibleFilters.filter((f) => !thumbsCacheRef.current.map[f.id]);
-
-      if (queue.length === 0) return;
-
-      let cursor = 0;
-      const step = () => {
-        if (cancelled) return;
-        const batchUpdates: Record<string, string> = {};
-        const now = performance.now();
-        const BATCH_SIZE = 2;
-
-        for (let k = 0; k < BATCH_SIZE && cursor < queue.length; k++, cursor++) {
-          const item = queue[cursor];
-          if (ASCII_MODES.has(item.id)) {
-            renderAsciiAndBrailleModes(outCtx, baseC, SIZE, SIZE, item.id, 34, 1.28, 0.05);
-          } else {
-            renderVisualModes(outCtx, baseC, fxC, effC, SIZE, SIZE, item.id, now, { x: 0.5, y: 0.45 });
-          }
-          const url = outC.toDataURL('image/jpeg', 0.68);
-          batchUpdates[item.id] = url;
-          thumbsCacheRef.current.map[item.id] = url;
-        }
-
-        setThumbs((prev) => ({ ...prev, ...batchUpdates }));
-
-        if (cursor < queue.length) {
-          rafId = requestAnimationFrame(step);
-        }
-      };
-
-      rafId = requestAnimationFrame(step);
-    };
-
-    startDelayId = setTimeout(() => {
-      if (!cancelled) runBatchRender(false);
-    }, 140);
-
-    const refreshId = isLiveCam
-      ? setInterval(() => {
-          if (!cancelled) runBatchRender(true);
-        }, 2200)
-      : null;
-
-    return () => {
-      cancelled = true;
-      if (startDelayId) clearTimeout(startDelayId);
-      cancelAnimationFrame(rafId);
-      if (refreshId) clearInterval(refreshId);
-    };
-  }, [open, visibleFilters, isLiveCam, inputType, facingMode, sourceCanvasRef, webcamVideoRef]);
-
   if (!open) return null;
 
   return (
     <section
       ref={panelRef}
-      aria-label="Live Filter Selector"
+      aria-label="Filter Selector"
       onPointerDown={(e) => {
         const target = e.target as HTMLElement | null;
         if (target?.closest('[data-horizontal-scroll]')) return;
@@ -331,53 +228,20 @@ export const FilterCarousel: React.FC<FilterCarouselProps> = ({
         })}
       </div>
 
-      {/* Classic iPhone 6 Horizontally Scrollable Filter Preview Thumbnails */}
+      {/* Lightweight Static Pre-Rendered Filter Thumbnails */}
       <div
         ref={stripRef}
         data-horizontal-scroll
         className="flex items-start gap-2.5 px-3 overflow-x-auto no-scrollbar snap-x"
       >
-        {visibleFilters.map((f) => {
-          const active = mode === f.id;
-          const thumbSrc = thumbs[f.id];
-          return (
-            <button
-              key={f.id}
-              data-filter-id={f.id}
-              type="button"
-              onClick={() => onSelectMode(f.id)}
-              className="flex flex-col items-center gap-1.5 shrink-0 snap-center cursor-pointer group"
-            >
-              <div
-                className={`w-[66px] h-[66px] sm:w-[72px] sm:h-[72px] rounded-[4px] overflow-hidden bg-[#171715] transition-all duration-150 ${
-                  active
-                    ? 'ring-2 ring-[#facc15] ring-offset-1 ring-offset-black'
-                    : 'ring-1 ring-white/15 group-hover:ring-white/40'
-                }`}
-              >
-                {thumbSrc ? (
-                  <img
-                    src={thumbSrc}
-                    alt={f.label}
-                    className="w-full h-full object-cover block"
-                    draggable={false}
-                  />
-                ) : (
-                  <div className="w-full h-full flex items-center justify-center text-[10px] font-mono text-zinc-500">
-                    {f.code}
-                  </div>
-                )}
-              </div>
-              <span
-                className={`text-[10px] sm:text-[11px] leading-tight max-w-[76px] truncate whitespace-nowrap transition-colors ${
-                  active ? 'text-[#facc15] font-semibold' : 'text-zinc-300 group-hover:text-white'
-                }`}
-              >
-                {f.label}
-              </span>
-            </button>
-          );
-        })}
+        {visibleFilters.map((f) => (
+          <FilterThumbTile
+            key={f.id}
+            filter={f}
+            active={mode === f.id}
+            onSelect={onSelectMode}
+          />
+        ))}
       </div>
     </section>
   );

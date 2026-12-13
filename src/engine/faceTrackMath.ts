@@ -311,6 +311,7 @@ export class VirtualCamera {
   readonly anchorY: number;
 
   prev: Point2D | null = null;
+  private sampleDt = 0.0;
   vx = 0.0;
   vy = 0.0;
   base = 1.0;
@@ -386,6 +387,7 @@ export class VirtualCamera {
       ty = fh / 2;
       tz = 1.0;
       this.prev = null;
+      this.sampleDt = 0.0;
       this.vx = 0.0;
       this.vy = 0.0;
     } else {
@@ -401,12 +403,26 @@ export class VirtualCamera {
       let bcx = (box[0] + box[2]) / 2;
       let bcy = box[1] + anchor * bh;
 
-      if (this.prev !== null && dt > 0) {
-        const k = Math.min(1.0, dt / 0.15);
-        this.vx += k * ((bcx - this.prev[0]) / dt - this.vx);
-        this.vy += k * ((bcy - this.prev[1]) / dt - this.vy);
+      if (dt > 0) {
+        this.sampleDt += dt;
+        if (this.prev === null) {
+          this.prev = [bcx, bcy];
+          this.sampleDt = 0.0;
+        } else if (bcx !== this.prev[0] || bcy !== this.prev[1]) {
+          const effDt = Math.max(dt, this.sampleDt);
+          const k = Math.min(1.0, effDt / 0.15);
+          this.vx += k * ((bcx - this.prev[0]) / effDt - this.vx);
+          this.vy += k * ((bcy - this.prev[1]) / effDt - this.vy);
+          this.prev = [bcx, bcy];
+          this.sampleDt = 0.0;
+        } else if (this.sampleDt > 0.12) {
+          const decay = Math.min(1.0, dt / 0.15);
+          this.vx *= 1.0 - decay;
+          this.vy *= 1.0 - decay;
+        }
+      } else if (this.prev === null) {
+        this.prev = [bcx, bcy];
       }
-      this.prev = [bcx, bcy];
 
       const ahead = this.lead * this.cx.smoothTime;
       bcx += this.vx * ahead;

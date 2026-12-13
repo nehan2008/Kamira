@@ -1,14 +1,12 @@
 import React from 'react';
 import {
   Bug,
-  Camera,
   Clock,
   Download,
   ImagePlus,
   RefreshCw,
   ScanFace,
   Unlock,
-  Video,
   Zap,
 } from 'lucide-react';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -16,7 +14,6 @@ import { PWAInstallButton } from './PWAInstallButton';
 export type FlashMode = 'off' | 'auto' | 'on';
 
 interface CameraTopBarProps {
-  isLiveCam: boolean;
   facingMode: 'user' | 'environment';
   isRecording: boolean;
   recordingSeconds: number;
@@ -34,13 +31,11 @@ interface CameraTopBarProps {
   onToggleHdr: () => void;
   onCycleTimer: () => void;
   onUploadClick: () => void;
-  onToggleLiveCam: () => void;
   onFlipCamera: () => void;
   onSavePng: () => void;
 }
 
 export const CameraTopBar: React.FC<CameraTopBarProps> = ({
-  isLiveCam,
   facingMode,
   isRecording,
   recordingSeconds,
@@ -58,7 +53,6 @@ export const CameraTopBar: React.FC<CameraTopBarProps> = ({
   onToggleHdr,
   onCycleTimer,
   onUploadClick,
-  onToggleLiveCam,
   onFlipCamera,
   onSavePng,
 }) => {
@@ -138,19 +132,6 @@ export const CameraTopBar: React.FC<CameraTopBarProps> = ({
         >
           <Clock className="w-4 h-4 stroke-[1.75]" />
           {timerSec > 0 && <span className="tabular-nums">{timerSec}s</span>}
-        </button>
-
-        <button
-          type="button"
-          onClick={onToggleLiveCam}
-          className={`h-9 min-w-[30px] sm:min-w-[36px] px-1 sm:px-1.5 flex items-center justify-center gap-1 text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-            isLiveCam ? 'text-[#facc15]' : 'text-zinc-300 hover:text-white'
-          }`}
-          title={isLiveCam ? 'Stop Live Camera' : 'Start Live Camera'}
-          aria-label={isLiveCam ? 'Stop Live Camera' : 'Start Live Camera'}
-        >
-          {isLiveCam ? <Video className="w-4 h-4 stroke-[1.75]" /> : <Camera className="w-4 h-4 stroke-[1.75]" />}
-          <span className="hidden md:inline">{isLiveCam ? 'Live' : 'Cam'}</span>
         </button>
 
         <button

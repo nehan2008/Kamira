@@ -22,13 +22,6 @@ export interface ComputationalBuffers {
   ltR: Float32Array | null;
   ltG: Float32Array | null;
   ltB: Float32Array | null;
-  sdR: Float32Array | null;
-  sdG: Float32Array | null;
-  sdB: Float32Array | null;
-  sdPrevR?: Float32Array | null;
-  sdPrevG?: Float32Array | null;
-  sdPrevB?: Float32Array | null;
-  sdPrevLum: Float32Array | null;
 }
 
 export function computeSubjectMask(
@@ -101,8 +94,7 @@ export function applyCinemaProPreEffects(
   workH: number,
   now: number,
   P: ProState,
-  comp: ComputationalBuffers,
-  activeMode?: string
+  comp: ComputationalBuffers
 ) {
   const total = workW * workH;
 
@@ -278,80 +270,6 @@ export function applyCinemaProPreEffects(
       oData[i] = Math.min(255, Math.max(oData[i], comp.ltR[p]));
       oData[i + 1] = Math.min(255, Math.max(oData[i + 1], comp.ltG![p]));
       oData[i + 2] = Math.min(255, Math.max(oData[i + 2], comp.ltB![p]));
-    }
-  }
-
-  if (activeMode === 'shutter_drag') {
-    if (!comp.sdR || comp.sdR.length !== total) {
-      comp.sdR = new Float32Array(total);
-      comp.sdG = new Float32Array(total);
-      comp.sdB = new Float32Array(total);
-      comp.sdPrevLum = new Float32Array(total);
-      for (let p = 0, i = 0; p < total; p++, i += 4) {
-        comp.sdR[p] = oData[i];
-        comp.sdG[p] = oData[i + 1];
-        comp.sdB[p] = oData[i + 2];
-        comp.sdPrevLum[p] = 0.2126 * oData[i] + 0.7152 * oData[i + 1] + 0.0722 * oData[i + 2];
-      }
-    }
-    if (!comp.sdPrevR || comp.sdPrevR.length !== total) {
-      comp.sdPrevR = new Float32Array(total);
-      comp.sdPrevG = new Float32Array(total);
-      comp.sdPrevB = new Float32Array(total);
-    }
-    comp.sdPrevR.set(comp.sdR);
-    comp.sdPrevG!.set(comp.sdG!);
-    comp.sdPrevB!.set(comp.sdB!);
-    const prevR = comp.sdPrevR;
-    const prevG = comp.sdPrevG!;
-    const prevB = comp.sdPrevB!;
-    const fx = P.focusPoint.x;
-    const fy = P.focusPoint.y;
-    const aspect = Math.min(1.25, Math.max(0.8, workW / Math.max(1, workH)));
-    const shiftX = Math.round(Math.sin(now * 0.0028) * 1.4);
-    const shiftY = Math.round(Math.cos(now * 0.0021) * 1.1);
-
-    for (let y = 0; y < workH; y++) {
-      const v = y / workH;
-      const sy = Math.max(0, Math.min(workH - 1, y + shiftY));
-      for (let x = 0; x < workW; x++) {
-        const u = x / workW;
-        const sx = Math.max(0, Math.min(workW - 1, x + shiftX));
-        const p = y * workW + x;
-        const sp = sy * workW + sx;
-        const i = p * 4;
-
-        const r0 = oData[i];
-        const g0 = oData[i + 1];
-        const b0 = oData[i + 2];
-        const lum = 0.2126 * r0 + 0.7152 * g0 + 0.0722 * b0;
-        const diff = Math.abs(lum - comp.sdPrevLum![p]);
-        comp.sdPrevLum![p] = lum;
-
-        // Focal flash-freeze zone stays sharp while surroundings carry dragged trails
-        const fDist = Math.hypot((u - fx) * aspect, v - fy);
-        const focusFreeze = Math.max(0, Math.min(1, 1 - (fDist - 0.11) / 0.24));
-        const motionCarry = diff > 9 ? Math.min(0.88, 0.54 + diff / 90) : lum > 158 ? 0.87 : 0.68;
-        const keep = motionCarry * (1 - focusFreeze * 0.68);
-
-        const trR = prevR[sp] * keep + r0 * (1 - keep);
-        const trG = prevG[sp] * keep + g0 * (1 - keep);
-        const trB = prevB[sp] * keep + b0 * (1 - keep);
-        comp.sdR[p] = trR;
-        comp.sdG![p] = trG;
-        comp.sdB![p] = trB;
-
-        // Luminous highlight ghosting blends additively outside the frozen core
-        const liveWeight = 0.24 + focusFreeze * 0.64;
-        const hiPeak = lum > 155 ? 0.25 : 0;
-        const rMix = r0 * liveWeight + Math.max(trR, r0 * hiPeak) * (1 - liveWeight);
-        const gMix = g0 * liveWeight + Math.max(trG, g0 * hiPeak) * (1 - liveWeight);
-        const bMix = b0 * liveWeight + Math.max(trB, b0 * hiPeak) * (1 - liveWeight);
-
-        oData[i] = rMix < 0 ? 0 : rMix > 255 ? 255 : rMix;
-        oData[i + 1] = gMix < 0 ? 0 : gMix > 255 ? 255 : gMix;
-        oData[i + 2] = bMix < 0 ? 0 : bMix > 255 ? 255 : bMix;
-      }
     }
   }
 
@@ -665,24 +583,6 @@ function scaledPx(w: number, ratio: number, fullMin: number): number {
   return w < 120 ? Math.max(5, Math.round(w * ratio)) : Math.max(fullMin, Math.round(w * ratio));
 }
 
-function roundRectPath(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  r: number
-) {
-  const rad = Math.min(r, w / 2, h / 2);
-  ctx.beginPath();
-  ctx.moveTo(x + rad, y);
-  ctx.arcTo(x + w, y, x + w, y + h, rad);
-  ctx.arcTo(x + w, y + h, x, y + h, rad);
-  ctx.arcTo(x, y + h, x, y, rad);
-  ctx.arcTo(x, y, x + w, y, rad);
-  ctx.closePath();
-}
-
 export function renderVisualModes(
   ctx: CanvasRenderingContext2D,
   workCanvas: HTMLCanvasElement,
@@ -709,47 +609,6 @@ export function renderVisualModes(
   const fxCtx = fxCanvas.getContext('2d', { willReadFrequently: true });
   const effCtx = effCanvas.getContext('2d', { willReadFrequently: true });
   if (!workCtx || !fxCtx || !effCtx) return;
-
-  if (mode === 'dreamy_pastel_haze') {
-    const amount = 0.65;
-    const src = workCtx.getImageData(0, 0, workW, workH).data;
-    const total = workW * workH;
-    const rArr = new Float32Array(total);
-    const gArr = new Float32Array(total);
-    const bArr = new Float32Array(total);
-    for (let i = 0, p = 0; i < src.length; i += 4, p++) {
-      rArr[p] = src[i];
-      gArr[p] = src[i + 1];
-      bArr[p] = src[i + 2];
-    }
-    const radius = Math.max(2, Math.round(Math.min(workW, workH) * 0.025));
-    const rb = computeSeparableBoxBlur(rArr, workW, workH, radius);
-    const gb = computeSeparableBoxBlur(gArr, workW, workH, radius);
-    const bb = computeSeparableBoxBlur(bArr, workW, workH, radius);
-    const out = fxCtx.createImageData(workW, workH);
-    const od = out.data;
-    const blend = amount * 0.6;
-    const veil = amount * 0.22;
-    for (let p = 0; p < total; p++) {
-      const dst = p * 4;
-      // Original + soft blur blend
-      let r = rArr[p] * (1 - blend) + rb[p] * blend;
-      let g = gArr[p] * (1 - blend) + gb[p] * blend;
-      let b = bArr[p] * (1 - blend) + bb[p] * blend;
-      // Screen blend with #f6f3ec (246, 243, 236) at veil alpha
-      r = 255 - ((255 - r) * (255 - 246 * veil)) / 255;
-      g = 255 - ((255 - g) * (255 - 243 * veil)) / 255;
-      b = 255 - ((255 - b) * (255 - 236 * veil)) / 255;
-      // Lifted pastel haze contrast curve
-      od[dst] = clampByte(14 + (r - 128) * 0.84 + 128);
-      od[dst + 1] = clampByte(14 + (g - 128) * 0.84 + 128);
-      od[dst + 2] = clampByte(16 + (b - 128) * 0.84 + 128);
-      od[dst + 3] = 255;
-    }
-    fxCtx.putImageData(out, 0, 0);
-    ctx.drawImage(fxCanvas, 0, 0, w, h);
-    return;
-  }
 
   if (mode === 'radial_zoom_blur' || mode === 'radial_vignette_blur') {
     const isVig = mode === 'radial_vignette_blur';
@@ -794,279 +653,6 @@ export function renderVisualModes(
     return;
   }
 
-  if (mode === 'shutter_drag') {
-    const src = workCtx.getImageData(0, 0, workW, workH).data;
-    const total = workW * workH;
-    const rArr = new Float32Array(total);
-    const gArr = new Float32Array(total);
-    const bArr = new Float32Array(total);
-    for (let i = 0, p = 0; i < src.length; i += 4, p++) {
-      rArr[p] = src[i];
-      gArr[p] = src[i + 1];
-      bArr[p] = src[i + 2];
-    }
-    const streakRad = Math.max(1, Math.round(Math.min(workW, workH) * 0.012));
-    const rb = computeSeparableBoxBlur(rArr, workW, workH, streakRad);
-    const gb = computeSeparableBoxBlur(gArr, workW, workH, streakRad);
-    const bb = computeSeparableBoxBlur(bArr, workW, workH, streakRad);
-
-    const baseOut = fxCtx.createImageData(workW, workH);
-    const od = baseOut.data;
-    const tick = Math.floor(now / 55);
-    const fx = focusPoint.x;
-    const fy = focusPoint.y;
-    const aspect = Math.min(1.25, Math.max(0.8, workW / Math.max(1, workH)));
-
-    for (let y = 0; y < workH; y++) {
-      const v = y / workH;
-      for (let x = 0; x < workW; x++) {
-        const u = x / workW;
-        const p = y * workW + x;
-        const dst = p * 4;
-        const dist = Math.hypot((u - fx) * aspect, v - fy);
-        const focusFreeze = Math.max(0, Math.min(1, 1 - (dist - 0.12) / 0.28));
-
-        let r = rArr[p];
-        let g = gArr[p];
-        let b = bArr[p];
-        const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-        const t = lum / 255;
-
-        // Wong Kar-wai nightlife cinema grade: cool emerald-teal shadows + warm flash-lit highlights
-        r = r * (0.86 + t * 0.28 + focusFreeze * 0.08) + t * 14;
-        g = g * (0.98 + (1 - t) * 0.09) + (1 - t) * 14;
-        b = b * (1.06 - t * 0.14) + (1 - t) * 18;
-
-        // Subtle highlight halation & peripheral drag soften outside focused subject
-        const bloom = Math.max(0, (lum - 165) / 90) * 0.42;
-        const smear = (1 - focusFreeze) * 0.34;
-        r = r * (1 - smear) + rb[p] * smear + bloom * 56;
-        g = g * (1 - smear) + gb[p] * smear + bloom * 48;
-        b = b * (1 - smear) + bb[p] * smear + bloom * 34;
-
-        // Fine high-ISO film grain
-        const grain = ((((x * 73856093) ^ (y * 19349663) ^ (tick * 83492791)) & 255) / 255 - 0.5) * 20;
-        od[dst] = clampByte((r - 128) * 1.12 + 128 + grain);
-        od[dst + 1] = clampByte((g - 128) * 1.1 + 128 + grain * 0.9);
-        od[dst + 2] = clampByte((b - 128) * 1.12 + 128 + grain);
-        od[dst + 3] = 255;
-      }
-    }
-    fxCtx.putImageData(baseOut, 0, 0);
-
-    // Prepare soft-smeared ghost buffer in effCanvas
-    const ghostOut = effCtx.createImageData(workW, workH);
-    const gd = ghostOut.data;
-    for (let p = 0; p < total; p++) {
-      const dst = p * 4;
-      const lum = 0.2126 * rb[p] + 0.7152 * gb[p] + 0.0722 * bb[p];
-      const hiBoost = lum > 140 ? 1.28 : 0.85;
-      gd[dst] = clampByte(rb[p] * 0.96 * hiBoost);
-      gd[dst + 1] = clampByte(gb[p] * 1.06 * hiBoost);
-      gd[dst + 2] = clampByte(bb[p] * 0.98 * hiBoost);
-      gd[dst + 3] = 255;
-    }
-    effCanvas.width = workW;
-    effCanvas.height = workH;
-    effCtx.putImageData(ghostOut, 0, 0);
-
-    // Base graded exposure
-    ctx.save();
-    ctx.drawImage(fxCanvas, 0, 0, w, h);
-
-    // Multi-exposure handheld shutter-drag echoes (gentle twist + lateral streak)
-    const phase = now * 0.0018;
-    const sweep = Math.min(w, h) * 0.032;
-    const echoes = [
-      { dx: -sweep * 1.15 + Math.sin(phase) * (w * 0.008), dy: sweep * 0.42, rot: -0.028, alpha: 0.34, comp: 'screen' as GlobalCompositeOperation },
-      { dx: -sweep * 2.1 + Math.cos(phase * 0.8) * (w * 0.01), dy: sweep * 0.85, rot: -0.052, alpha: 0.22, comp: 'lighter' as GlobalCompositeOperation },
-      { dx: sweep * 0.85, dy: -sweep * 0.35, rot: 0.022, alpha: 0.26, comp: 'screen' as GlobalCompositeOperation },
-    ];
-    for (const ec of echoes) {
-      ctx.save();
-      ctx.globalCompositeOperation = ec.comp;
-      ctx.globalAlpha = ec.alpha;
-      ctx.translate(w * fx + ec.dx, h * fy + ec.dy);
-      ctx.rotate(ec.rot);
-      ctx.drawImage(effCanvas, -w * fx, -h * fy, w, h);
-      ctx.restore();
-    }
-
-    // Rear-curtain flash freeze clip: restore crisp sharp focal zone on top of ghost trails
-    const freezeR = Math.min(w, h) * 0.24;
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(w * fx, h * fy, freezeR, 0, Math.PI * 2);
-    ctx.clip();
-    ctx.globalAlpha = 0.72;
-    ctx.drawImage(fxCanvas, 0, 0, w, h);
-    ctx.restore();
-
-    // Subtle flash-falloff vignette
-    const vigR = Math.max(
-      Math.hypot(w * fx, h * fy),
-      Math.hypot(w * (1 - fx), h * fy),
-      Math.hypot(w * fx, h * (1 - fy)),
-      Math.hypot(w * (1 - fx), h * (1 - fy))
-    );
-    const vig = ctx.createRadialGradient(w * fx, h * fy, vigR * 0.22, w * fx, h * fy, vigR * 0.94);
-    vig.addColorStop(0, 'rgba(255, 244, 222, 0.06)');
-    vig.addColorStop(0.65, 'rgba(6, 18, 16, 0.14)');
-    vig.addColorStop(1, 'rgba(3, 8, 9, 0.56)');
-    ctx.fillStyle = vig;
-    ctx.fillRect(0, 0, w, h);
-    ctx.restore();
-    return;
-  }
-
-  if (mode === 'soft_grain_time_feel') {
-    const src = workCtx.getImageData(0, 0, workW, workH).data;
-    const total = workW * workH;
-    const rArr = new Float32Array(total);
-    const gArr = new Float32Array(total);
-    const bArr = new Float32Array(total);
-    for (let i = 0, p = 0; i < src.length; i += 4, p++) {
-      rArr[p] = src[i];
-      gArr[p] = src[i + 1];
-      bArr[p] = src[i + 2];
-    }
-    const radius = Math.max(1, Math.round(Math.min(workW, workH) * 0.004));
-    const rb = computeSeparableBoxBlur(rArr, workW, workH, radius);
-    const gb = computeSeparableBoxBlur(gArr, workW, workH, radius);
-    const bb = computeSeparableBoxBlur(bArr, workW, workH, radius);
-    const out = fxCtx.createImageData(workW, workH);
-    const od = out.data;
-    const tick = Math.floor(now / 65);
-    for (let y = 0; y < workH; y++) {
-      for (let x = 0; x < workW; x++) {
-        const p = y * workW + x;
-        const dst = p * 4;
-        const grain = (((((x * 73856093) ^ (y * 19349663) ^ (tick * 83492791)) & 255) / 255) - 0.5) * 16;
-        od[dst] = clampByte(rArr[p] * 0.65 + rb[p] * 0.35 + grain);
-        od[dst + 1] = clampByte(gArr[p] * 0.65 + gb[p] * 0.35 + grain);
-        od[dst + 2] = clampByte(bArr[p] * 0.65 + bb[p] * 0.35 + grain);
-        od[dst + 3] = 255;
-      }
-    }
-    fxCtx.putImageData(out, 0, 0);
-    ctx.drawImage(fxCanvas, 0, 0, w, h);
-
-    const nowDate = new Date();
-    const timeStr = nowDate.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }).toLowerCase();
-    const label = `Just ${timeStr} feel✨`;
-    const fontSize = scaledPx(w, 0.036, 13);
-    ctx.save();
-    ctx.font = `600 ${fontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'bottom';
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
-    ctx.shadowBlur = w < 120 ? 2 : 5;
-    ctx.fillText(label, w * 0.04, h * 0.56);
-    ctx.restore();
-    return;
-  }
-
-  if (mode === 'rounded_life_at_card') {
-    const src = workCtx.getImageData(0, 0, workW, workH).data;
-    const out = fxCtx.createImageData(workW, workH);
-    const od = out.data;
-    for (let i = 0; i < src.length; i += 4) {
-      od[i] = clampByte(26 + src[i] * 0.86);
-      od[i + 1] = clampByte(21 + src[i + 1] * 0.80);
-      od[i + 2] = clampByte(18 + src[i + 2] * 0.70);
-      od[i + 3] = 255;
-    }
-    fxCtx.putImageData(out, 0, 0);
-
-    const nowDate = new Date();
-    const timeStr = nowDate.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }).toLowerCase();
-    const dayStr = nowDate.toLocaleDateString([], { weekday: 'long' });
-    const captionText = `life at ${timeStr}🤍🤞`;
-
-    ctx.save();
-    ctx.fillStyle = '#050505';
-    ctx.fillRect(0, 0, w, h);
-
-    const padX = w * 0.03;
-    const topPad = h * 0.13;
-    const botPad = h * 0.13;
-    const cardW = w - padX * 2;
-    const cardH = Math.max(w < 120 ? 20 : 40, h - topPad - botPad);
-    const radius = Math.min(cardW, cardH) * 0.14;
-
-    ctx.save();
-    roundRectPath(ctx, padX, topPad, cardW, cardH, radius);
-    ctx.clip();
-    ctx.drawImage(fxCanvas, padX, topPad, cardW, cardH);
-    ctx.restore();
-
-    const headerSize = scaledPx(w, 0.048, 15);
-    ctx.font = `500 ${headerSize}px "Comic Sans MS", "Bradley Hand", cursive, sans-serif`;
-    ctx.fillStyle = '#f2f2f2';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(`it's ${timeStr}`, w * 0.5, topPad * 0.55);
-
-    const capSize = scaledPx(w, 0.052, 16);
-    ctx.font = `700 ${capSize}px "Trebuchet MS", sans-serif`;
-    ctx.fillStyle = '#ffffff';
-    ctx.shadowColor = 'rgba(0,0,0,0.5)';
-    ctx.shadowBlur = w < 120 ? 2 : 6;
-    ctx.fillText(captionText, w * 0.5, topPad + cardH * 0.58);
-    ctx.shadowBlur = 0;
-
-    const daySize = scaledPx(w, 0.072, 20);
-    ctx.font = `italic 600 ${daySize}px "Brush Script MT", "Segoe Script", cursive`;
-    ctx.fillStyle = '#ffffff';
-    ctx.fillText(dayStr, w * 0.5, h - botPad * 0.48);
-    ctx.restore();
-    return;
-  }
-
-  if (mode === 'rounded_portrait_time') {
-    const src = workCtx.getImageData(0, 0, workW, workH).data;
-    const out = fxCtx.createImageData(workW, workH);
-    const od = out.data;
-    for (let i = 0; i < src.length; i += 4) {
-      od[i] = clampByte((src[i] * 1.12 + 8 - 128) * 1.08 + 128);
-      od[i + 1] = clampByte((src[i + 1] * 1.01 + 2 - 128) * 1.05 + 128);
-      od[i + 2] = clampByte((src[i + 2] * 0.78 - 6 - 128) * 1.05 + 128);
-      od[i + 3] = 255;
-    }
-    fxCtx.putImageData(out, 0, 0);
-
-    const nowDate = new Date();
-    const timeStr = nowDate.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }).toLowerCase();
-
-    ctx.save();
-    ctx.fillStyle = '#000000';
-    ctx.fillRect(0, 0, w, h);
-
-    const marginX = w * 0.05;
-    const marginY = h * 0.13;
-    const rw = w - marginX * 2;
-    const rh = Math.max(w < 120 ? 20 : 40, h - marginY * 2);
-    const rad = Math.min(rw, rh) * 0.24;
-
-    ctx.save();
-    roundRectPath(ctx, marginX, marginY, rw, rh, rad);
-    ctx.clip();
-    ctx.drawImage(fxCanvas, marginX, marginY, rw, rh);
-
-    const fontSize = scaledPx(w, 0.042, 14);
-    ctx.font = `500 ${fontSize}px "Trebuchet MS", sans-serif`;
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'top';
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
-    ctx.shadowBlur = w < 120 ? 2 : 5;
-    ctx.fillText(timeStr, w * 0.5, marginY + rh * 0.025);
-    ctx.restore();
-    ctx.restore();
-    return;
-  }
-
   if (mode === 'grunge_frame_stamp') {
     const nowDate = new Date();
     const topText = nowDate.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
@@ -1097,75 +683,6 @@ export function renderVisualModes(
     ctx.fillText(bottomText, bx, by);
     ctx.globalAlpha = 0.45;
     ctx.fillText(bottomText, bx + (w < 120 ? 0.5 : 1.5), by + (w < 120 ? 0.5 : 2));
-    ctx.restore();
-    return;
-  }
-
-  if (mode === 'torn_mono_strip') {
-    const src = workCtx.getImageData(0, 0, workW, workH).data;
-    const out = fxCtx.createImageData(workW, workH);
-    const od = out.data;
-    for (let i = 0; i < src.length; i += 4) {
-      const gray = 0.299 * src[i] + 0.587 * src[i + 1] + 0.114 * src[i + 2];
-      const contrasted = clampByte((gray - 128) * 1.08 + 128);
-      od[i] = contrasted;
-      od[i + 1] = contrasted;
-      od[i + 2] = contrasted;
-      od[i + 3] = 255;
-    }
-    fxCtx.putImageData(out, 0, 0);
-
-    const bandX = w * 0.11;
-    const bandW = w * 0.78;
-    const bandH = Math.max(w < 120 ? 18 : 80, h * 0.26);
-    const bandY = h * 0.34;
-
-    ctx.save();
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, w, h);
-
-    const step = Math.max(4, Math.round(bandW / 44));
-    ctx.beginPath();
-    for (let x = 0; x <= bandW; x += step) {
-      const jitterTop = (Math.sin(x * 0.13) * 5 + Math.cos(x * 0.37) * 3) * (w < 120 ? 0.35 : 1);
-      const py = bandY + jitterTop;
-      if (x === 0) ctx.moveTo(bandX + x, py);
-      else ctx.lineTo(bandX + x, py);
-    }
-    for (let x = bandW; x >= 0; x -= step) {
-      const jitterBot = (Math.cos(x * 0.17) * 5 + Math.sin(x * 0.41) * 3) * (w < 120 ? 0.35 : 1);
-      ctx.lineTo(bandX + x, bandY + bandH + jitterBot);
-    }
-    ctx.closePath();
-
-    ctx.save();
-    ctx.clip();
-    ctx.drawImage(fxCanvas, bandX, bandY, bandW, bandH);
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.14)';
-    const scanStep = w < 120 ? 2 : 3;
-    for (let y = bandY; y < bandY + bandH; y += scanStep) {
-      ctx.fillRect(bandX, y, bandW, 1);
-    }
-    const labelSize = scaledPx(bandW, 0.055, 14);
-    ctx.font = `600 ${labelSize}px "Trebuchet MS", sans-serif`;
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('FIND FACE', bandX + bandW * 0.5, bandY + bandH * 0.62);
-    ctx.restore();
-
-    const emojiSize = scaledPx(w, 0.048, 16);
-    ctx.font = `${emojiSize}px "Apple Color Emoji", "Segoe UI Emoji", sans-serif`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'bottom';
-    ctx.fillText('👀💔🌙🖤💫✨', w * 0.5, bandY - (w < 120 ? 3 : 12));
-
-    const capSize = scaledPx(w, 0.036, 13);
-    ctx.font = `italic 500 ${capSize}px Georgia, "Times New Roman", serif`;
-    ctx.fillStyle = '#181818';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'top';
-    ctx.fillText("Your eyes look fine, but they're not 👀💔", w * 0.5, bandY + bandH + (w < 120 ? 4 : 16));
     ctx.restore();
     return;
   }
@@ -1261,48 +778,6 @@ export function renderVisualModes(
     }
     fxCtx.putImageData(out, 0, 0);
     ctx.drawImage(fxCanvas, 0, 0, w, h);
-    return;
-  }
-
-  if (mode === 'chalkboard') {
-    const src = workCtx.getImageData(0, 0, workW, workH).data;
-    const total = workW * workH;
-    const gray = new Float32Array(total);
-    for (let i = 0, p = 0; i < src.length; i += 4, p++) {
-      gray[p] = 0.299 * src[i] + 0.587 * src[i + 1] + 0.114 * src[i + 2];
-    }
-    const out = fxCtx.createImageData(workW, workH);
-    const od = out.data;
-    for (let y = 0; y < workH; y++) {
-      for (let x = 0; x < workW; x++) {
-        const p = y * workW + x;
-        const xm = Math.max(0, x - 1);
-        const xp = Math.min(workW - 1, x + 1);
-        const ym = Math.max(0, y - 1);
-        const yp = Math.min(workH - 1, y + 1);
-        const edge = Math.min(
-          255,
-          Math.hypot(gray[y * workW + xp] - gray[y * workW + xm], gray[yp * workW + x] - gray[ym * workW + x]) * 1.45
-        );
-        const chalkStroke = Math.max(0, (gray[p] - 115) * 0.95) * (0.7 + 0.3 * Math.sin((x + y) * 1.3));
-        const chalk = Math.min(
-          245,
-          edge + chalkStroke + (((x * 374761393 + y * 668265263) & 255) / 255) * 5
-        );
-        const dst = p * 4;
-        od[dst] = Math.min(255, 22 + chalk * 0.92);
-        od[dst + 1] = Math.min(255, 34 + chalk * 0.94);
-        od[dst + 2] = Math.min(255, 30 + chalk * 0.9);
-        od[dst + 3] = 255;
-      }
-    }
-    fxCtx.putImageData(out, 0, 0);
-    ctx.drawImage(fxCanvas, 0, 0, w, h);
-    const trayH = Math.max(10, Math.round(h * 0.025));
-    ctx.fillStyle = '#4a3222';
-    ctx.fillRect(0, h - trayH, w, trayH);
-    ctx.fillStyle = '#f8fafc';
-    ctx.fillRect(w * 0.24, h - trayH - 4, w * 0.07, 4);
     return;
   }
 
@@ -1462,41 +937,6 @@ export function renderVisualModes(
     return;
   }
 
-  if (mode === 'watercolor') {
-    const src = workCtx.getImageData(0, 0, workW, workH).data;
-    const total = workW * workH;
-    const rArr = new Float32Array(total);
-    const gArr = new Float32Array(total);
-    const bArr = new Float32Array(total);
-    for (let i = 0, p = 0; i < src.length; i += 4, p++) {
-      rArr[p] = src[i];
-      gArr[p] = src[i + 1];
-      bArr[p] = src[i + 2];
-    }
-    const rb = computeSeparableBoxBlur(rArr, workW, workH, 4);
-    const gb = computeSeparableBoxBlur(gArr, workW, workH, 4);
-    const bb = computeSeparableBoxBlur(bArr, workW, workH, 4);
-    const out = fxCtx.createImageData(workW, workH);
-    const od = out.data;
-    for (let y = 0; y < workH; y++) {
-      for (let x = 0; x < workW; x++) {
-        const p = y * workW + x;
-        const xp = Math.min(workW - 1, x + 1);
-        const yp = Math.min(workH - 1, y + 1);
-        const edge = Math.hypot(rb[p] - rb[y * workW + xp], rb[p] - rb[yp * workW + x]) * 0.45;
-        const paper = Math.sin(x * 0.45) * Math.cos(y * 0.45) * 5;
-        const dst = p * 4;
-        od[dst] = Math.max(0, Math.min(255, Math.round(rb[p] / 28) * 28 * 0.55 + rb[p] * 0.45 - edge + paper + 8));
-        od[dst + 1] = Math.max(0, Math.min(255, Math.round(gb[p] / 28) * 28 * 0.55 + gb[p] * 0.45 - edge + paper + 6));
-        od[dst + 2] = Math.max(0, Math.min(255, Math.round(bb[p] / 28) * 28 * 0.55 + bb[p] * 0.45 - edge + paper + 4));
-        od[dst + 3] = 255;
-      }
-    }
-    fxCtx.putImageData(out, 0, 0);
-    ctx.drawImage(fxCanvas, 0, 0, w, h);
-    return;
-  }
-
   if (mode === 'comic_book') {
     const src = workCtx.getImageData(0, 0, workW, workH).data;
     const total = workW * workH;
@@ -1636,12 +1076,6 @@ export function renderVisualModes(
           b = ((b - 128) * 1.14 + 122) * vig + grain * 14;
           break;
         }
-        case 'cool_slate': {
-          r = r * 0.88 + 4;
-          g = g * 0.98 + 8;
-          b = b * 1.16 + 16;
-          break;
-        }
         case 'super8': {
           const vig = Math.max(0.25, 1 - distCenter * 1.15);
           r = (r * 1.16 + 12 + grain * 30) * vig;
@@ -1673,26 +1107,6 @@ export function renderVisualModes(
           r = t < 0.45 ? 18 + t * 140 : 120 + (t - 0.45) * 245;
           g = 24 + Math.sin(t * Math.PI) * 195;
           b = 110 + (1 - Math.abs(t - 0.5)) * 145;
-          break;
-        }
-        case 'blueprint82': {
-          const t = lum / 255;
-          r = 12 + t * 165;
-          g = 48 + t * 185;
-          b = 128 + t * 127;
-          break;
-        }
-        case 'vintage': {
-          r = r * 1.08 + 18;
-          g = g * 0.98 + 14;
-          b = b * 0.82 + 22;
-          break;
-        }
-        case 'lomo': {
-          const vig = Math.max(0.18, 1 - Math.pow(distCenter * 1.35, 2));
-          r = ((r - 128) * 1.35 + 132) * vig;
-          g = ((g - 128) * 1.28 + 128) * vig;
-          b = ((b - 128) * 1.38 + 134) * vig;
           break;
         }
         case 'warmth':
@@ -1768,14 +1182,6 @@ export function renderVisualModes(
           b += (1 - t) * 32;
           break;
         }
-        case 'hdr_effect': {
-          const t = lum / 255;
-          const lift = (1 - t) * (1 - t) * 38;
-          r = (r + lift - 128) * 1.24 + 128;
-          g = (g + lift - 128) * 1.24 + 128;
-          b = (b + lift - 128) * 1.24 + 128;
-          break;
-        }
         case 'tonal_contrast': {
           const tc = (lum - 128) * 1.38 + 128;
           const dL = tc - lum;
@@ -1789,43 +1195,6 @@ export function renderVisualModes(
           r *= vig;
           g *= vig;
           b *= vig;
-          break;
-        }
-        case 'dreamy_glow': {
-          r = r * 1.08 + 18;
-          g = g * 1.07 + 16;
-          b = b * 1.1 + 22;
-          break;
-        }
-        case 'double_exposure': {
-          const gx2 = Math.max(0, Math.min(workW - 1, Math.round(x * 0.82 + workW * 0.09)));
-          const gy2 = Math.max(0, Math.min(workH - 1, Math.round(y * 0.82 + workH * 0.05)));
-          const gIdx = (gy2 * workW + gx2) * 4;
-          r = Math.min(255, r * 0.72 + sd[gIdx] * 0.55);
-          g = Math.min(255, g * 0.72 + sd[gIdx + 1] * 0.55);
-          b = Math.min(255, b * 0.72 + sd[gIdx + 2] * 0.55);
-          break;
-        }
-        case 'crt_cam': {
-          const sub = x % 3;
-          if (sub === 0) {
-            r *= 1.18;
-            g *= 0.88;
-            b *= 0.88;
-          } else if (sub === 1) {
-            r *= 0.88;
-            g *= 1.18;
-            b *= 0.88;
-          } else {
-            r *= 0.88;
-            g *= 0.88;
-            b *= 1.18;
-          }
-          if (y % 2 === 0) {
-            r *= 0.82;
-            g *= 0.82;
-            b *= 0.82;
-          }
           break;
         }
         case 'thermal': {
@@ -1884,12 +1253,6 @@ export function renderVisualModes(
     ctx.strokeRect(0, 0, w, h);
     ctx.fillStyle = mode === 'polaroid_sx70' ? '#ece8dd' : '#f4f1ea';
     ctx.fillRect(0, h - Math.round(h * 0.13), w, Math.round(h * 0.13));
-  } else if (mode === 'text_effects') {
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
-    ctx.font = `700 ${Math.max(16, Math.round(w * 0.048))}px "Archivo", sans-serif`;
-    ctx.textAlign = 'center';
-    ctx.fillText('PORTRAIT STUDY 35MM', w * 0.5, h * 0.9);
-    ctx.textAlign = 'left';
   } else if (mode === 'neon_shift_stamp') {
     const nowDate = new Date();
     const timeStr = nowDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });

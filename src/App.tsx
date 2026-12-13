@@ -66,7 +66,7 @@ import {
   PanoramaStitcher,
   renderFocusPeakingAndZebras,
 } from './engine/cinemaScopes';
-import { detectPupils, generateDemoPortrait } from './engine/demoPortrait';
+import { detectPupils } from './engine/demoPortrait';
 import {
   center,
   clamp,
@@ -130,7 +130,12 @@ export default function App() {
   const [mode, setMode] = useState<string>('super8');
   const [styleId, setStyleId] = useState<string>('standard');
   const [wbPreset, setWbPreset] = useState<string>('auto');
-  const [isLiveCam, setIsLiveCam] = useState<boolean>(false);
+  const [cameraStatus, setCameraStatus] = useState<
+    'starting' | 'active' | 'denied' | 'unavailable' | 'error' | 'photo'
+  >('starting');
+  const cameraActive = cameraStatus === 'active';
+  const cameraStatusRef = useRef(cameraStatus);
+  cameraStatusRef.current = cameraStatus;
   const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
 
   const [captureKind, setCaptureKind] = useState<'photo' | 'video'>('photo');
@@ -198,7 +203,7 @@ export default function App() {
   }>({ pct: 0, label: '0.0s', badge: 'COMP', isBulb: false, frames: 0 });
   const [shutterStripOpen, setShutterStripOpen] = useState<boolean>(false);
   const [exposureCaps, setExposureCaps] = useState<CameraExposureCapabilities>(() =>
-    createDefaultCameraExposureCapabilities('demo')
+    createDefaultCameraExposureCapabilities('image')
   );
   const [cameraEv, setCameraEv] = useState<number>(0);
   const [aeLocked, setAeLocked] = useState<boolean>(false);
@@ -299,7 +304,6 @@ export default function App() {
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const focusHudTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const capturingFlashRef = useRef<boolean>(false);
-  const autoShutterDragFlashRef = useRef<boolean>(false);
   const leAccumulatorRef = useRef<LongExposureAccumulator>(new LongExposureAccumulator());
   const lePlanRef = useRef<ExposurePlan | null>(null);
   const leLastSampleTimeRef = useRef<number>(0);
@@ -316,6 +320,8 @@ export default function App() {
   }>({ inFlight: false, pending: null });
   const mpTrackersRef = useRef<MediaPipeTrackers | null>(null);
   const hasRequestedInitialCamRef = useRef<boolean>(false);
+  const camStartSeqRef = useRef<number>(0);
+  const wasAutoPausedForBgRef = useRef<boolean>(false);
   const tbSessionRef = useRef<TimedBurstSession | null>(null);
   const tbConfigRef = useRef<TimedBurstConfig>(tbConfig);
   tbConfigRef.current = tbConfig;
@@ -347,6 +353,9 @@ export default function App() {
     hand: null as Point2D[] | null,
     autoFrame: true,
     debugOverlay: false,
+    lockEpoch: 0,
+    lastLockMissed: false,
+    lastHandSeenAt: 0,
     lastVideoTime: -1,
     lastDetectAt: 0,
     lastHudSyncAt: 0,
@@ -355,11 +364,11 @@ export default function App() {
 
   // Mutable 60fps engine state mirror
   const engineRef = useRef({
-    inputType: 'demo' as 'demo' | 'image' | 'webcam',
+    inputType: 'idle' as 'idle' | 'image' | 'webcam',
     facingMode: 'user' as 'user' | 'environment',
     hardwareZoom: { supported: false, min: 1, max: 1, step: 0.1 },
     hardwareTorch: { supported: false },
-    exposureCaps: createDefaultCameraExposureCapabilities('demo'),
+    exposureCaps: createDefaultCameraExposureCapabilities('image'),
     mode: 'super8',
     style: 'standard',
     light: createDefaultLightState(),
@@ -416,10 +425,6 @@ export default function App() {
       ltR: null,
       ltG: null,
       ltB: null,
-      sdR: null,
-      sdG: null,
-      sdB: null,
-      sdPrevLum: null,
     } as ComputationalBuffers,
     leIsBulb: false,
     leHardwareWaitOnly: false,
@@ -652,7 +657,7 @@ export default function App() {
 
   useEffect(() => {
     syncCanvasDimensions();
-  }, [pro.aspectRatio, mode, isLiveCam, activeDrawer, filterCarouselOpen, shutterStripOpen, dialMode, syncCanvasDimensions]);
+  }, [pro.aspectRatio, mode, cameraActive, activeDrawer, filterCarouselOpen, shutterStripOpen, dialMode, syncCanvasDimensions]);
 
   const setTrackTorch = useCallback(async (enabled: boolean): Promise<boolean> => {
     const stream = webcamStreamRef.current;
@@ -671,15 +676,28 @@ export default function App() {
 
   const syncTrackingHudNow = useCallback(() => {
     const ft = faceTrackRef.current;
-    setTrackingHud({
-      locked: ft.lock.active,
-      lockId: ft.lock.id,
-      lost: ft.lock.lost,
-      tracksCount: ft.tracks.length,
-      handSeen: ft.hand !== null,
-      pinchEngaged: ft.pinch.engaged,
-      zoom: Number(ft.vcam.zoom.toFixed(2)),
-      fps: engineRef.current.lastFps,
+    const nextZoom = Number(ft.vcam.zoom.toFixed(1));
+    setTrackingHud((prev) => {
+      if (
+        prev.locked === ft.lock.active &&
+        prev.lockId === ft.lock.id &&
+        prev.lost === ft.lock.lost &&
+        prev.tracksCount === ft.tracks.length &&
+        prev.pinchEngaged === ft.pinch.engaged &&
+        prev.zoom === nextZoom
+      ) {
+        return prev;
+      }
+      return {
+        locked: ft.lock.active,
+        lockId: ft.lock.id,
+        lost: ft.lock.lost,
+        tracksCount: ft.tracks.length,
+        handSeen: ft.hand !== null,
+        pinchEngaged: ft.pinch.engaged,
+        zoom: nextZoom,
+        fps: engineRef.current.lastFps,
+      };
     });
   }, []);
 
@@ -692,8 +710,12 @@ export default function App() {
     ft.vcam.base = 1.0;
     ft.tracks = [];
     ft.hand = null;
+    ft.lockEpoch += 1;
+    ft.lastLockMissed = false;
+    ft.lastHandSeenAt = 0;
     ft.lastVideoTime = -1;
     ft.lastDetectAt = 0;
+    mpTrackersRef.current?.invalidateStream();
     syncTrackingHudNow();
   }, [syncTrackingHudNow]);
 
@@ -702,6 +724,40 @@ export default function App() {
       mpTrackersRef.current = new MediaPipeTrackers();
     }
     const mp = mpTrackersRef.current;
+    mp.setCallbacks({
+      onFaceResult: (dets) => {
+        if (engineRef.current.inputType !== 'webcam') return;
+        const ft = faceTrackRef.current;
+        ft.tracks = ft.tracker.update(dets);
+        if (ft.lock.active) {
+          const matched = ft.lock.update(ft.tracks);
+          ft.lastLockMissed = ft.lock.active && matched === null;
+          if (!ft.lock.active) {
+            ft.lockEpoch += 1;
+            ft.hand = null;
+            ft.pinch.reset();
+            ft.vcam.user = 1.0;
+            ft.lastLockMissed = false;
+          }
+        } else {
+          ft.lastLockMissed = false;
+        }
+      },
+      onHandResult: (hand, lockEpoch) => {
+        const ft = faceTrackRef.current;
+        if (!ft.lock.active || lockEpoch !== ft.lockEpoch || engineRef.current.inputType !== 'webcam') {
+          return;
+        }
+        ft.hand = hand;
+        if (hand !== null) {
+          ft.lastHandSeenAt = performance.now();
+        }
+        const pinchFactor = ft.pinch.update(hand);
+        if (pinchFactor !== 1.0) {
+          ft.vcam.adjust(pinchFactor);
+        }
+      },
+    });
     if (mp.status === 'ready') return;
     setModelStatus({ loading: true, error: null, handWarning: null, variant: mp.faceModelVariant });
     try {
@@ -775,7 +831,7 @@ export default function App() {
       const caps = engineRef.current.exposureCaps;
       if (engineRef.current.inputType !== 'webcam' || !webcamStreamRef.current) {
         setExposureStatus({
-          error: 'Start live camera to apply hardware exposure control.',
+          error: 'Camera feed required for hardware exposure control.',
           hardwareAppliedEv: null,
           hardwareMode: null,
         });
@@ -811,7 +867,7 @@ export default function App() {
           error:
             engineRef.current.inputType === 'webcam'
               ? 'Hardware EV compensation is not supported by this camera/browser.'
-              : 'Start live camera to adjust hardware exposure.',
+              : 'Camera feed required to adjust hardware exposure.',
           hardwareAppliedEv: null,
           hardwareMode: caps.currentExposureMode,
         });
@@ -872,7 +928,7 @@ export default function App() {
   const handleToggleAeLock = useCallback(() => {
     const caps = engineRef.current.exposureCaps;
     if (engineRef.current.inputType !== 'webcam' || !webcamStreamRef.current) {
-      showToast('Start live camera to lock Auto Exposure');
+      showToast('Camera feed required to lock Auto Exposure');
       return;
     }
     if (!caps.exposureLockSupported) {
@@ -891,8 +947,26 @@ export default function App() {
     showToast(nextLocked ? 'Exposure Locked (AE-L)' : 'Auto Exposure Resumed');
   }, [scheduleHardwareExposureApply, showToast]);
 
-  const stopLiveWebcam = useCallback(
-    (silent = false) => {
+  const getAndroidBridge = useCallback(() => {
+    return (
+      window as unknown as {
+        AndroidBridge?: {
+          isNativeAndroid?: () => boolean;
+          hasCameraHardware?: () => boolean;
+          hasCameraPermission?: () => boolean;
+          prepareCameraRetry?: () => void;
+          openAppSettings?: () => void;
+          saveMedia?: (base64: string, name: string, mime: string) => void;
+        };
+      }
+    ).AndroidBridge;
+  }, []);
+
+  const releaseWebcamStream = useCallback(
+    (invalidatePending: boolean, nextStatus?: 'idle' | 'photo' | 'denied' | 'unavailable' | 'error' | 'starting') => {
+      if (invalidatePending) {
+        camStartSeqRef.current += 1;
+      }
       if (engineRef.current.computational.leActive) {
         engineRef.current.computational.leActive = false;
         leAccumulatorRef.current.reset();
@@ -919,53 +993,94 @@ export default function App() {
       setExposureStatus({ error: null, hardwareAppliedEv: null, hardwareMode: null });
       setHwZoomSupported(false);
       resetTrackingPipeline();
-      if (engineRef.current.inputType === 'webcam') {
-        engineRef.current.inputType = 'image';
+      if (engineRef.current.inputType === 'webcam' || nextStatus === 'photo') {
+        engineRef.current.inputType = nextStatus === 'photo' ? 'image' : 'idle';
         const fallbackCaps = createDefaultCameraExposureCapabilities('image');
         engineRef.current.exposureCaps = fallbackCaps;
         setExposureCaps(fallbackCaps);
-        setIsLiveCam(false);
+      }
+      if (nextStatus && nextStatus !== 'idle') {
+        setCameraStatus(nextStatus);
         syncCanvasDimensions();
-        if (!silent) showToast('Live Cam stopped');
       }
     },
-    [resetTrackingPipeline, setTrackTorch, showToast, syncCanvasDimensions]
+    [resetTrackingPipeline, setTrackTorch, syncCanvasDimensions]
+  );
+
+  const stopLiveWebcam = useCallback(
+    (nextStatus: 'photo' | 'error' | 'denied' | 'unavailable' = 'photo') => {
+      releaseWebcamStream(true, nextStatus);
+    },
+    [releaseWebcamStream]
   );
 
   const startLiveWebcam = useCallback(
     async (overrideFacing?: 'user' | 'environment') => {
+      const reqSeq = ++camStartSeqRef.current;
+      const androidBridge = getAndroidBridge();
+      const isNativeAndroid = Boolean(androidBridge?.isNativeAndroid?.());
+
       try {
-        if (!navigator.mediaDevices?.getUserMedia) {
-          setCamErrorMsg('Camera API unavailable in this browser. Using fallback studio portrait.');
-          showToast('Camera API unavailable in this browser');
+        setCamErrorMsg(null);
+        setCameraStatus('starting');
+
+        if (isNativeAndroid && androidBridge?.hasCameraHardware && !androidBridge.hasCameraHardware()) {
+          releaseWebcamStream(false, 'unavailable');
+          setCamErrorMsg('No camera was detected on this Android device. You can still import a photo.');
           return;
         }
-        setCamErrorMsg(null);
-        stopLiveWebcam(true);
+
+        if (!navigator.mediaDevices?.getUserMedia) {
+          releaseWebcamStream(false, 'unavailable');
+          setCamErrorMsg(
+            isNativeAndroid
+              ? 'Camera access is unavailable on this device. You can still import a photo.'
+              : 'Camera access requires a secure browser context (HTTPS or localhost) with WebRTC support.'
+          );
+          return;
+        }
+
+        // Cleanly release any previous active stream before opening the single new stream
+        releaseWebcamStream(false);
+
         const targetFacing = overrideFacing || engineRef.current.facingMode;
         const stream = await navigator.mediaDevices.getUserMedia({
           video: { facingMode: { ideal: targetFacing }, width: { ideal: 1280 }, height: { ideal: 720 } },
           audio: false,
         });
+
+        // Abort if superseded by another camera request, unmount, or photo import
+        if (reqSeq !== camStartSeqRef.current) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+
         webcamStreamRef.current = stream;
         const vid = webcamVideoRef.current;
         if (vid) {
           vid.srcObject = stream;
           await vid.play();
+          if (reqSeq !== camStartSeqRef.current) {
+            stream.getTracks().forEach((t) => t.stop());
+            if (webcamStreamRef.current === stream) webcamStreamRef.current = null;
+            return;
+          }
           if (vid.videoWidth > 0 && vid.videoHeight > 0) {
             faceTrackRef.current.vcam.setFrameSize(vid.videoWidth, vid.videoHeight);
           }
         }
+
         const track = stream.getVideoTracks()[0];
         if (track) {
           track.onended = () => {
+            if (webcamStreamRef.current !== stream) return;
             setExposureStatus({
               error: 'Camera session interrupted — exposure control unavailable.',
               hardwareAppliedEv: null,
               hardwareMode: null,
             });
-            setCamErrorMsg('Camera session ended unexpectedly. Click Retry Camera to reconnect.');
-            setIsLiveCam(false);
+            setCamErrorMsg('Camera session ended unexpectedly. Tap Retry Camera to reconnect.');
+            setCameraStatus('error');
           };
         }
         if (track?.getCapabilities) {
@@ -988,11 +1103,12 @@ export default function App() {
         }
         engineRef.current.inputType = 'webcam';
         engineRef.current.motionRing = [];
-        setIsLiveCam(true);
+        setCameraStatus('active');
         syncCanvasDimensions();
         void ensureModelsLoaded();
 
         const probedCaps = await probeCameraExposureCapabilities(track, 'webcam');
+        if (reqSeq !== camStartSeqRef.current) return;
         engineRef.current.exposureCaps = probedCaps;
         setExposureCaps(probedCaps);
 
@@ -1064,23 +1180,40 @@ export default function App() {
           });
         }
 
-        showToast(`Live Cam active (${targetFacing === 'user' ? 'Front' : 'Rear'})`);
+        if (overrideFacing && hasRequestedInitialCamRef.current) {
+          showToast(`${targetFacing === 'user' ? 'Front' : 'Rear'} camera`);
+        }
       } catch (err) {
-        const detail =
-          err instanceof DOMException && (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError')
-            ? 'Camera permission was denied. Allow camera access in browser settings and click Retry Camera.'
-            : err instanceof DOMException && err.name === 'NotFoundError'
-            ? 'No webcam was found on this device. Using fallback studio portrait.'
-            : err instanceof Error
-            ? `Could not access webcam: ${err.message}`
-            : 'Camera unavailable or permission denied.';
+        if (reqSeq !== camStartSeqRef.current) return;
+        const errName = err instanceof DOMException ? err.name : '';
+        const isDenied = errName === 'NotAllowedError' || errName === 'PermissionDeniedError';
+        const isMissing = errName === 'NotFoundError' || errName === 'DevicesNotFoundError' || errName === 'OverconstrainedError';
+
+        let detail = 'Camera unavailable. Tap Retry Camera or import a photo.';
+        if (isDenied) {
+          detail = isNativeAndroid
+            ? 'Camera permission is required. Enable Camera access in Android System Settings.'
+            : 'Camera permission was denied. Allow camera access in your browser settings and tap Retry Camera.';
+        } else if (isMissing) {
+          detail = 'No usable camera was found on this device. You can still import a photo to apply filters.';
+        } else if (errName === 'NotReadableError' || errName === 'TrackStartError') {
+          detail = 'Camera is currently in use by another app or unavailable. Close other camera apps and retry.';
+        } else if (err instanceof Error && err.message) {
+          detail = `Could not start camera: ${err.message}`;
+        }
+
+        releaseWebcamStream(false, isDenied ? 'denied' : isMissing ? 'unavailable' : 'error');
         setCamErrorMsg(detail);
-        showToast('Camera unavailable — using studio portrait');
-        setIsLiveCam(false);
       }
     },
-    [ensureModelsLoaded, showToast, stopLiveWebcam, syncCanvasDimensions]
+    [ensureModelsLoaded, getAndroidBridge, releaseWebcamStream, showToast, syncCanvasDimensions]
   );
+
+  const retryLiveCamera = useCallback(() => {
+    const androidBridge = getAndroidBridge();
+    androidBridge?.prepareCameraRetry?.();
+    void startLiveWebcam();
+  }, [getAndroidBridge, startLiveWebcam]);
 
   const flipCameraLens = useCallback(async () => {
     try { navigator.vibrate?.(10); } catch { /* ignore */ }
@@ -1094,12 +1227,8 @@ export default function App() {
     engineRef.current.focusCrop.effectiveFocus = { x: 0.5, y: 0.44 };
     setPro((p) => ({ ...p, focusPoint: { x: 0.5, y: 0.44 } }));
     resetTrackingPipeline();
-    if (engineRef.current.inputType === 'webcam') {
-      await startLiveWebcam(next);
-    } else {
-      showToast(`Next lens: ${next === 'user' ? 'Front' : 'Rear'}`);
-    }
-  }, [facingMode, resetTrackingPipeline, showToast, startLiveWebcam]);
+    await startLiveWebcam(next);
+  }, [facingMode, resetTrackingPipeline, startLiveWebcam]);
 
   const setZoomLevel = useCallback(async (newZoom: number) => {
     const z = Math.max(1.0, Math.min(8.0, Number(newZoom) || 1.0));
@@ -1126,6 +1255,8 @@ export default function App() {
     const ft = faceTrackRef.current;
     if (!ft.lock.active) return;
     ft.lock.clear();
+    ft.lockEpoch += 1;
+    ft.lastLockMissed = false;
     ft.pinch.reset();
     ft.hand = null;
     ft.vcam.user = 1.0;
@@ -1136,6 +1267,10 @@ export default function App() {
   const lockLargestSubject = useCallback(() => {
     const ft = faceTrackRef.current;
     if (ft.lock.lockLargest(ft.tracks)) {
+      ft.lockEpoch += 1;
+      ft.lastLockMissed = false;
+      ft.pinch.reset();
+      ft.hand = null;
       syncTrackingHudNow();
       showToast(`Locked on #${ft.lock.id}`);
     } else {
@@ -1227,15 +1362,13 @@ export default function App() {
       if (flashFill) {
         ctx.save();
         ctx.globalCompositeOperation = 'screen';
-        const fxCenter = eng.mode === 'shutter_drag' ? effFocus.x : 0.5;
-        const fyCenter = eng.mode === 'shutter_drag' ? effFocus.y : 0.45;
         const grad = ctx.createRadialGradient(
-          w * fxCenter,
-          h * fyCenter,
+          w * 0.5,
+          h * 0.45,
           w * 0.04,
-          w * fxCenter,
-          h * fyCenter,
-          Math.max(w, h) * (eng.mode === 'shutter_drag' ? 0.58 : 0.72)
+          w * 0.5,
+          h * 0.45,
+          Math.max(w, h) * 0.72
         );
         if (warmToneFlash) {
           const strength = Math.max(0.1, Math.min(1, eng.pro.retinaFlashIntensity / 100));
@@ -1244,7 +1377,7 @@ export default function App() {
           grad.addColorStop(0, `rgba(255, 240, 210, ${centerAlpha})`);
           grad.addColorStop(1, `rgba(255, 224, 178, ${edgeAlpha})`);
         } else {
-          grad.addColorStop(0, eng.mode === 'shutter_drag' ? 'rgba(255, 250, 242, 0.34)' : 'rgba(255, 250, 240, 0.24)');
+          grad.addColorStop(0, 'rgba(255, 250, 240, 0.24)');
           grad.addColorStop(1, 'rgba(255, 250, 240, 0.04)');
         }
         ctx.fillStyle = grad;
@@ -1445,7 +1578,7 @@ export default function App() {
       applyRetroShiftPixelPass(data, w, h, now, eng.pro.retroShift, eng.pro.retroShiftIntensity);
     }
 
-    applyCinemaProPreEffects(data, w, h, now, effPro, eng.computational, eng.mode);
+    applyCinemaProPreEffects(data, w, h, now, effPro, eng.computational);
     sCtx.putImageData(img, 0, 0);
     return sensorCanvas;
   }, []);
@@ -1519,8 +1652,7 @@ export default function App() {
       if (capturingFlashRef.current) return;
 
       const eng = engineRef.current;
-      const isShutterDrag = eng.mode === 'shutter_drag';
-      const useFlash = eng.flashMode === 'on' || (eng.flashMode === 'auto' && (eng.avgSceneLum < 92 || isShutterDrag));
+      const useFlash = eng.flashMode === 'on' || (eng.flashMode === 'auto' && eng.avgSceneLum < 92);
 
       if (!useFlash) {
         setFlashActive(true);
@@ -1528,7 +1660,7 @@ export default function App() {
         captureSnapshotNow(
           false,
           false,
-          isShutterDrag ? 'Shutter Drag captured' : 'Photo captured',
+          'Photo captured',
           exposureMetaOverride,
           forceStill
         );
@@ -1538,59 +1670,50 @@ export default function App() {
       capturingFlashRef.current = true;
       const isFrontFacing = eng.facingMode === 'user';
 
-      const fireCaptureWithRearCurtain = () => {
-        if (isFrontFacing) {
-          setRetinaFlashActive(true);
-          const preDelayMs = eng.inputType === 'webcam' ? 280 : 120;
+      if (isFrontFacing) {
+        setRetinaFlashActive(true);
+        const preDelayMs = eng.inputType === 'webcam' ? 280 : 120;
+        setTimeout(() => {
+          captureSnapshotNow(
+            true,
+            true,
+            'Warm Flash captured',
+            exposureMetaOverride,
+            forceStill
+          );
           setTimeout(() => {
-            captureSnapshotNow(
-              true,
-              true,
-              isShutterDrag ? 'Shutter Drag captured' : 'Warm Flash captured',
-              exposureMetaOverride,
-              forceStill
-            );
-            setTimeout(() => {
-              setRetinaFlashActive(false);
-              capturingFlashRef.current = false;
-            }, 180);
-          }, preDelayMs);
-          return;
+            setRetinaFlashActive(false);
+            capturingFlashRef.current = false;
+          }, 180);
+        }, preDelayMs);
+        return;
+      }
+
+      void (async () => {
+        const torchLit = eng.inputType === 'webcam' ? await setTrackTorch(true) : false;
+
+        if (!torchLit) {
+          setFlashActive(true);
         }
 
-        void (async () => {
-          const torchLit = eng.inputType === 'webcam' ? await setTrackTorch(true) : false;
-
-          if (!torchLit) {
-            setFlashActive(true);
-          }
-
-          const preDelayMs = torchLit ? 260 : 95;
+        const preDelayMs = torchLit ? 260 : 95;
+        setTimeout(() => {
+          captureSnapshotNow(
+            !torchLit,
+            false,
+            'Flash frame captured',
+            exposureMetaOverride,
+            forceStill
+          );
           setTimeout(() => {
-            captureSnapshotNow(
-              !torchLit,
-              false,
-              isShutterDrag ? 'Shutter Drag captured' : 'Flash frame captured',
-              exposureMetaOverride,
-              forceStill
-            );
-            setTimeout(() => {
-              if (torchLit) void setTrackTorch(false);
-              setFlashActive(false);
-              capturingFlashRef.current = false;
-            }, 120);
-          }, preDelayMs);
-        })();
-      };
-
-      if (isShutterDrag && eng.inputType === 'webcam') {
-        showToast('Shutter Drag · 1/4s...');
-        setTimeout(fireCaptureWithRearCurtain, 320);
-      } else {
-        fireCaptureWithRearCurtain();
-      }
+            if (torchLit) void setTrackTorch(false);
+            setFlashActive(false);
+            capturingFlashRef.current = false;
+          }, 120);
+        }, preDelayMs);
+      })();
     },
-    [captureSnapshotNow, setTrackTorch, showToast]
+    [captureSnapshotNow, setTrackTorch]
   );
 
   const applyCinemaTrackConstraints = useCallback(
@@ -2602,9 +2725,9 @@ export default function App() {
     };
   }, [clearTimedBurstTimers, releaseTimedBurstWakeLock]);
 
-  // Keep Android / mobile screen awake while live camera or recording is active
+  // Keep Android / mobile screen awake while camera or recording is active
   useEffect(() => {
-    if (!isLiveCam && !isRecording) return;
+    if (!cameraActive && !isRecording) return;
     let sentinel: { release?: () => Promise<void> } | null = null;
     let cancelled = false;
     const nav = navigator as Navigator & {
@@ -2630,11 +2753,21 @@ export default function App() {
       document.removeEventListener('visibilitychange', onVis);
       void sentinel?.release?.().catch(() => {});
     };
-  }, [isLiveCam, isRecording]);
+  }, [cameraActive, isRecording]);
 
   const handleShutterAction = useCallback(() => {
     try { navigator.vibrate?.(14); } catch { /* ignore */ }
     const eng = engineRef.current;
+    if (
+      eng.inputType === 'idle' &&
+      !isRecording &&
+      tbStatusRef.current === 'idle' &&
+      !panoStitcherRef.current.active &&
+      !eng.computational.leActive
+    ) {
+      showToast('Allow camera access or import a photo first');
+      return;
+    }
     if (captureKind === 'video') {
       if (isRecording) stopVideoRecording();
       else void startVideoRecording();
@@ -2744,7 +2877,7 @@ export default function App() {
       reader.onload = (ev) => {
         const img = new Image();
         img.onload = () => {
-          stopLiveWebcam(true);
+          stopLiveWebcam('photo');
           const sc = srcCanvasRef.current;
           if (!sc) return;
           const maxDim = 960;
@@ -2754,6 +2887,8 @@ export default function App() {
           const sctx = sc.getContext('2d', { willReadFrequently: true });
           sctx?.drawImage(img, 0, 0, sc.width, sc.height);
           engineRef.current.inputType = 'image';
+          setCamErrorMsg(null);
+          setCameraStatus('photo');
           const imgCaps = createDefaultCameraExposureCapabilities('image');
           engineRef.current.exposureCaps = imgCaps;
           setExposureCaps(imgCaps);
@@ -2782,6 +2917,30 @@ export default function App() {
     },
     [showToast, stopLiveWebcam, syncCanvasDimensions, triggerMatrix]
   );
+
+  // Stable refs for mount-only camera loop & lifecycle handlers
+  const loopDepsRef = useRef({
+    executeImmediateShutterCapture,
+    getSourceDims,
+    getTargetAspect,
+    startLiveWebcam,
+    stopLiveWebcam,
+    releaseWebcamStream,
+    syncCanvasDimensions,
+    syncTrackingHudNow,
+    updatePanoPreviewUi,
+  });
+  loopDepsRef.current = {
+    executeImmediateShutterCapture,
+    getSourceDims,
+    getTargetAspect,
+    startLiveWebcam,
+    stopLiveWebcam,
+    releaseWebcamStream,
+    syncCanvasDimensions,
+    syncTrackingHudNow,
+    updatePanoPreviewUi,
+  };
 
   // Initialize offscreen buffers, saved prefs, demo portrait & 60fps loop
   useEffect(() => {
@@ -2827,24 +2986,23 @@ export default function App() {
       // ignore storage errors
     }
 
-    const pupils = generateDemoPortrait(srcCanvasRef.current, 640, 800);
-    engineRef.current.eyes.lx = pupils.lx;
-    engineRef.current.eyes.ly = pupils.ly;
-    engineRef.current.eyes.rx = pupils.rx;
-    engineRef.current.eyes.ry = pupils.ry;
-    syncCanvasDimensions();
+    if (srcCanvasRef.current) {
+      srcCanvasRef.current.width = 640;
+      srcCanvasRef.current.height = 800;
+    }
+    loopDepsRef.current.syncCanvasDimensions();
 
     if (!hasRequestedInitialCamRef.current) {
       hasRequestedInitialCamRef.current = true;
-      void startLiveWebcam('user');
+      void loopDepsRef.current.startLiveWebcam('user');
     }
 
-    const onResize = () => syncCanvasDimensions();
+    const onResize = () => loopDepsRef.current.syncCanvasDimensions();
     window.addEventListener('resize', onResize);
     vid.addEventListener('loadedmetadata', onResize);
     let ro: ResizeObserver | null = null;
     if (typeof ResizeObserver !== 'undefined') {
-      ro = new ResizeObserver(() => syncCanvasDimensions());
+      ro = new ResizeObserver(() => loopDepsRef.current.syncCanvasDimensions());
       if (stageRef.current) ro.observe(stageRef.current);
       if (hudRef.current) ro.observe(hudRef.current);
     }
@@ -2875,9 +3033,16 @@ export default function App() {
           const fxCtx = fxC.getContext('2d', { willReadFrequently: true });
 
           if (outCtx && workCtx && fxCtx) {
-            const { sw, sh } = getSourceDims();
+            const vidCheck = webcamVideoRef.current;
+            const hasLiveVideoFrame =
+              eng.inputType === 'webcam' && !!vidCheck && vidCheck.readyState >= 2 && vidCheck.videoWidth > 0;
+            if (!hasLiveVideoFrame && eng.inputType !== 'image') {
+              outCtx.fillStyle = '#000000';
+              outCtx.fillRect(0, 0, out.width, out.height);
+            } else {
+            const { sw, sh } = loopDepsRef.current.getSourceDims();
             const sourceAspect = sw / Math.max(1, sh);
-            const targetAspect = getTargetAspect(sw, sh, eng.pro.aspectRatio, eng.mode);
+            const targetAspect = loopDepsRef.current.getTargetAspect(sw, sh, eng.pro.aspectRatio, eng.mode);
             const workW = Math.max(160, Math.min(340, Math.round(280 * Math.min(1.3, Math.max(0.65, targetAspect)))));
             const workH = Math.max(120, Math.round(workW / targetAspect));
             if (workC.width !== workW || workC.height !== workH) {
@@ -2905,27 +3070,28 @@ export default function App() {
             const vidEl = webcamVideoRef.current;
             const isWebcamReady = eng.inputType === 'webcam' && vidEl && vidEl.readyState >= 2 && vidEl.videoWidth > 0;
 
-            // Live face tracking + subject lock + pinch-to-zoom on raw webcam frames (~30fps frame-counter eq.)
+            // Asynchronous non-blocking face & pinch tracking off the preview thread (latest-frame-wins)
             if (isWebcamReady && vidEl) {
               ft.vcam.setFrameSize(sw, sh);
               const hasNewVideoFrame = vidEl.currentTime !== ft.lastVideoTime;
               const detNow = performance.now();
-              if (hasNewVideoFrame && detNow - ft.lastDetectAt >= 28 && mp && mp.status === 'ready') {
-                ft.lastVideoTime = vidEl.currentTime;
-                ft.lastDetectAt = detNow;
-
-                const dets = mp.detectFaces(vidEl, ft.lock.active ? ft.lock.box : null, detNow);
-                ft.tracks = ft.tracker.update(dets);
-                ft.lock.update(ft.tracks);
-
-                // Run hand detection strictly while a face is locked
-                ft.hand = ft.lock.active ? mp.detectHandPixels(vidEl, detNow) : null;
-                const pinchFactor = ft.pinch.update(ft.hand);
-                if (pinchFactor !== 1.0) {
-                  ft.vcam.adjust(pinchFactor);
-                }
-                if (!ft.lock.active) {
-                  ft.vcam.user = 1.0;
+              if (
+                hasNewVideoFrame &&
+                detNow - ft.lastDetectAt >= 30 &&
+                mp &&
+                mp.status === 'ready' &&
+                !mp.isBusy
+              ) {
+                const submitted = mp.submitFrame(vidEl, {
+                  lockBox: ft.lock.active ? ft.lock.box : null,
+                  lockEpoch: ft.lockEpoch,
+                  lastLockMissed: ft.lastLockMissed,
+                  handActive: ft.pinch.engaged || detNow - ft.lastHandSeenAt < 600,
+                  nowMs: detNow,
+                });
+                if (submitted) {
+                  ft.lastVideoTime = vidEl.currentTime;
+                  ft.lastDetectAt = detNow;
                 }
               } else if (!ft.lock.active) {
                 ft.hand = null;
@@ -3260,7 +3426,7 @@ export default function App() {
                     eng.pro.retroShiftIntensity
                   );
 
-            applyCinemaProPreEffects(oData, workW, workH, now, effPro, eng.computational, eng.mode);
+            applyCinemaProPreEffects(oData, workW, workH, now, effPro, eng.computational);
 
             workCtx.putImageData(outImg, 0, 0);
 
@@ -3519,6 +3685,7 @@ export default function App() {
               outCtx.restore();
             }
           }
+          }
         }
       } catch (err) {
         console.error('Render guard:', err);
@@ -3527,8 +3694,55 @@ export default function App() {
     };
 
     rafId = requestAnimationFrame(loop);
+
+    const onVisibilityOrPageHide = () => {
+      if (document.hidden) {
+        if (!engineRef.current.isRecording && cameraStatusRef.current === 'active') {
+          wasAutoPausedForBgRef.current = true;
+          loopDepsRef.current.releaseWebcamStream(true);
+        }
+      } else if (wasAutoPausedForBgRef.current && cameraStatusRef.current !== 'photo') {
+        wasAutoPausedForBgRef.current = false;
+        void loopDepsRef.current.startLiveWebcam();
+      }
+    };
+
+    const onPageHide = () => {
+      if (cameraStatusRef.current === 'active') {
+        wasAutoPausedForBgRef.current = true;
+        loopDepsRef.current.releaseWebcamStream(true);
+      }
+    };
+
+    const onAndroidLifecycle = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ state?: 'resume' | 'pause'; cameraGranted?: boolean }>).detail;
+      if (!detail) return;
+      if (detail.state === 'pause') {
+        if (!engineRef.current.isRecording && cameraStatusRef.current === 'active') {
+          wasAutoPausedForBgRef.current = true;
+          loopDepsRef.current.releaseWebcamStream(true);
+        }
+      } else if (detail.state === 'resume') {
+        if (cameraStatusRef.current === 'photo') return;
+        if (
+          wasAutoPausedForBgRef.current ||
+          (detail.cameraGranted && cameraStatusRef.current !== 'active')
+        ) {
+          wasAutoPausedForBgRef.current = false;
+          void loopDepsRef.current.startLiveWebcam();
+        }
+      }
+    };
+
+    document.addEventListener('visibilitychange', onVisibilityOrPageHide);
+    window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('asciicam:android-lifecycle', onAndroidLifecycle);
+
     return () => {
       cancelAnimationFrame(rafId);
+      document.removeEventListener('visibilitychange', onVisibilityOrPageHide);
+      window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('asciicam:android-lifecycle', onAndroidLifecycle);
       window.removeEventListener('resize', onResize);
       vid.removeEventListener('loadedmetadata', onResize);
       ro?.disconnect();
@@ -3553,18 +3767,9 @@ export default function App() {
       }
       blobUrlsRef.current.clear();
       mpTrackersRef.current?.dispose();
-      stopLiveWebcam(true);
+      loopDepsRef.current.releaseWebcamStream(true);
     };
-  }, [
-    executeImmediateShutterCapture,
-    getSourceDims,
-    getTargetAspect,
-    startLiveWebcam,
-    stopLiveWebcam,
-    syncCanvasDimensions,
-    syncTrackingHudNow,
-    updatePanoPreviewUi,
-  ]);
+  }, []);
 
   // Keyboard shortcuts
   useEffect(() => {
@@ -3657,7 +3862,7 @@ export default function App() {
       );
     } else if (nextDial === 'timed_burst') {
       setCaptureKind('photo');
-      if (isLiveCam && (getEffectiveEvRange(engineRef.current.exposureCaps).supported || aeLockedRef.current)) {
+      if (cameraActive && (getEffectiveEvRange(engineRef.current.exposureCaps).supported || aeLockedRef.current)) {
         scheduleHardwareExposureApply(cameraEvRef.current, aeLockedRef.current);
       }
       showToast(
@@ -3665,19 +3870,19 @@ export default function App() {
       );
     } else if (nextDial === 'motion_photo') {
       setCaptureKind('photo');
-      if (isLiveCam && (getEffectiveEvRange(engineRef.current.exposureCaps).supported || aeLockedRef.current)) {
+      if (cameraActive && (getEffectiveEvRange(engineRef.current.exposureCaps).supported || aeLockedRef.current)) {
         scheduleHardwareExposureApply(cameraEvRef.current, aeLockedRef.current);
       }
       showToast('Motion Photo On');
     } else if (nextDial === 'pano') {
       setCaptureKind('photo');
-      if (isLiveCam && (getEffectiveEvRange(engineRef.current.exposureCaps).supported || aeLockedRef.current)) {
+      if (cameraActive && (getEffectiveEvRange(engineRef.current.exposureCaps).supported || aeLockedRef.current)) {
         scheduleHardwareExposureApply(cameraEvRef.current, aeLockedRef.current);
       }
       showToast('Panorama Mode');
     } else {
       setCaptureKind('photo');
-      if (isLiveCam && (getEffectiveEvRange(engineRef.current.exposureCaps).supported || aeLockedRef.current)) {
+      if (cameraActive && (getEffectiveEvRange(engineRef.current.exposureCaps).supported || aeLockedRef.current)) {
         scheduleHardwareExposureApply(cameraEvRef.current, aeLockedRef.current);
       }
       showToast('Photo Mode');
@@ -3685,7 +3890,6 @@ export default function App() {
   };
 
   const cycleFlashMode = () => {
-    autoShutterDragFlashRef.current = false;
     const seq: FlashMode[] = ['off', 'auto', 'on'];
     const next = seq[(seq.indexOf(flashMode) + 1) % seq.length];
     setFlashMode(next);
@@ -3694,34 +3898,12 @@ export default function App() {
 
   const selectFilmMode = (id: string) => {
     setActivePresetId(null);
-    engineRef.current.computational.sdR = null;
-    engineRef.current.computational.sdG = null;
-    engineRef.current.computational.sdB = null;
-    engineRef.current.computational.sdPrevLum = null;
-    if (id === 'shutter_drag') {
-      if (flashMode === 'off') {
-        autoShutterDragFlashRef.current = true;
-        setFlashMode('on');
-      }
-      setMode('shutter_drag');
-      showToast('Shutter Drag · Slow Shutter + Flash');
-      return;
-    }
-    if (autoShutterDragFlashRef.current) {
-      autoShutterDragFlashRef.current = false;
-      setFlashMode('off');
-    }
-    setMode(id);
     const meta = FILTER_CATALOG.find((f) => f.id === id);
+    setMode(meta ? id : 'original');
     if (meta) showToast(meta.label);
   };
 
   const applyCameraPreset = (preset: CameraPresetDefinition) => {
-    engineRef.current.computational.sdR = null;
-    engineRef.current.computational.sdG = null;
-    engineRef.current.computational.sdB = null;
-    engineRef.current.computational.sdPrevLum = null;
-    autoShutterDragFlashRef.current = false;
 
     const wbKey = preset.wbPreset || 'auto';
     const wb = WB_PRESETS[wbKey] || WB_PRESETS.auto;
@@ -3967,12 +4149,6 @@ export default function App() {
   };
 
   const resetCameraPreset = () => {
-    engineRef.current.computational.sdR = null;
-    engineRef.current.computational.sdG = null;
-    engineRef.current.computational.sdB = null;
-    engineRef.current.computational.sdPrevLum = null;
-    autoShutterDragFlashRef.current = false;
-
     setActivePresetId(null);
     setMode('original');
     setStyleId('standard');
@@ -4043,7 +4219,7 @@ export default function App() {
         focusPoint: { x: fx, y: fy },
         tiltShift: { ...p.tiltShift, x: Math.round(fx * 100), y: Math.round(fy * 100) },
       }));
-      if (isLiveCam && exposureCaps.exposureCompensationSupported) {
+      if (cameraActive && exposureCaps.exposureCompensationSupported) {
         scheduleHardwareExposureApply(cameraEvRef.current, aeLockedRef.current);
         showToast('Focus & AE calibrated');
       } else {
@@ -4078,7 +4254,6 @@ export default function App() {
 
       {/* TOP CLASSIC IPHONE 6 TOOLBAR */}
       <CameraTopBar
-        isLiveCam={isLiveCam}
         facingMode={facingMode}
         isRecording={isRecording}
         recordingSeconds={recordingSeconds}
@@ -4096,9 +4271,12 @@ export default function App() {
         onToggleHdr={toggleHdrMode}
         onCycleTimer={cycleTimerMode}
         onUploadClick={() => fileInputRef.current?.click()}
-        onToggleLiveCam={() => (isLiveCam ? stopLiveWebcam(false) : startLiveWebcam())}
         onFlipCamera={flipCameraLens}
         onSavePng={() => {
+          if (engineRef.current.inputType === 'idle') {
+            showToast('Allow camera access or import a photo first');
+            return;
+          }
           if (captureCanvasRef.current) {
             renderCleanExportFrame(captureCanvasRef.current);
             downloadAsset(
@@ -4375,6 +4553,10 @@ export default function App() {
             const ft = faceTrackRef.current;
             if (engineRef.current.inputType === 'webcam' && ft.tracks.length > 0) {
               if (ft.lock.lockAt(ft.tracks, px, py)) {
+                ft.lockEpoch += 1;
+                ft.lastLockMissed = false;
+                ft.pinch.reset();
+                ft.hand = null;
                 syncTrackingHudNow();
                 showToast(`Locked on #${ft.lock.id}`);
               } else {
@@ -4412,30 +4594,63 @@ export default function App() {
           className="block bg-black cursor-crosshair"
         />
 
-        {/* Clear Camera Permission / MediaPipe Model Status Banner */}
-        {(camErrorMsg || modelStatus.error || (isLiveCam && modelStatus.loading) || modelStatus.handWarning) && (
+        {/* Camera Startup, Permission Error, Imported Photo Switchback & Model Status Overlays */}
+        {cameraStatus === 'starting' && !camErrorMsg && (
+          <div className="pointer-events-none absolute inset-0 flex items-center justify-center z-10">
+            <div className="px-3.5 py-2 rounded-full bg-black/75 border border-white/10 text-[11px] font-mono text-zinc-300">
+              Opening camera...
+            </div>
+          </div>
+        )}
+
+        {camErrorMsg && (cameraStatus === 'denied' || cameraStatus === 'unavailable' || cameraStatus === 'error') && (
+          <div className="absolute inset-0 flex items-center justify-center px-4 z-20 pointer-events-none">
+            <div className="pointer-events-auto max-w-[340px] w-full rounded-xl bg-zinc-950/92 backdrop-blur-md border border-white/15 p-4 flex flex-col items-center text-center gap-3">
+              <p className="text-xs leading-relaxed text-zinc-200">{camErrorMsg}</p>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                {cameraStatus !== 'unavailable' && (
+                  <button
+                    type="button"
+                    onClick={retryLiveCamera}
+                    className="h-8 px-3 rounded-lg bg-[#facc15] text-black text-xs font-semibold cursor-pointer"
+                  >
+                    Retry Camera
+                  </button>
+                )}
+                {cameraStatus === 'denied' && Boolean(getAndroidBridge()?.isNativeAndroid?.()) && (
+                  <button
+                    type="button"
+                    onClick={() => getAndroidBridge()?.openAppSettings?.()}
+                    className="h-8 px-3 rounded-lg bg-white/15 hover:bg-white/25 text-white text-xs font-medium cursor-pointer"
+                  >
+                    Open Settings
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="h-8 px-3 rounded-lg bg-white/10 hover:bg-white/20 text-zinc-200 text-xs font-medium cursor-pointer"
+                >
+                  Import Photo
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {cameraStatus === 'photo' && (
+          <button
+            type="button"
+            onClick={retryLiveCamera}
+            className="mt-1.5 px-3 py-1 rounded-full bg-black/80 hover:bg-zinc-900 border border-[#facc15]/45 text-[#facc15] text-[11px] font-medium cursor-pointer z-20"
+          >
+            Return to Camera
+          </button>
+        )}
+
+        {(modelStatus.error || (cameraActive && modelStatus.loading) || modelStatus.handWarning) && (
           <div className="mt-1.5 flex flex-wrap items-center justify-center gap-2 px-3 py-1.5 rounded-lg bg-zinc-950/90 border border-white/15 text-[11px] font-mono text-zinc-200 max-w-[92vw] z-20">
-            {camErrorMsg && (
-              <>
-                <span className="text-[#fca5a5]">{camErrorMsg}</span>
-                <button
-                  type="button"
-                  onClick={() => void startLiveWebcam()}
-                  className="px-2 py-0.5 rounded bg-[#facc15] text-black font-semibold cursor-pointer"
-                >
-                  Retry Camera
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setCamErrorMsg(null)}
-                  className="text-zinc-400 hover:text-white px-1 cursor-pointer"
-                  aria-label="Dismiss camera message"
-                >
-                  ×
-                </button>
-              </>
-            )}
-            {modelStatus.loading && isLiveCam && !modelStatus.error && (
+            {modelStatus.loading && cameraActive && !modelStatus.error && (
               <span className="text-[#facc15]">Loading face &amp; hand tracking models...</span>
             )}
             {modelStatus.error && (
@@ -4497,7 +4712,7 @@ export default function App() {
                   )}
                   <button
                     type="button"
-                    disabled={!isLiveCam || !exposureCaps.exposureLockSupported}
+                    disabled={!cameraActive || !exposureCaps.exposureLockSupported}
                     onClick={() => {
                       revealFocusHud();
                       handleToggleAeLock();
@@ -4566,9 +4781,9 @@ export default function App() {
                 </>
               ) : (
                 <div className="text-[10px] font-mono text-zinc-400">
-                  {isLiveCam
+                  {cameraActive
                     ? 'Camera/browser does not expose hardware EV compensation.'
-                    : 'Start live camera to use hardware EV control.'}
+                    : 'Camera feed inactive — hardware EV unavailable.'}
                 </div>
               )}
 
@@ -4613,7 +4828,7 @@ export default function App() {
           })()}
 
           <div className="flex flex-wrap items-center justify-center gap-1.5">
-            {isLiveCam && (
+            {cameraActive && (
               <div className="flex items-center gap-1 px-2 py-0.5 rounded-full bg-black/70 backdrop-blur-sm border border-white/10 text-[10px] font-mono">
                 {trackingHud.locked ? (
                   <>
@@ -4694,7 +4909,7 @@ export default function App() {
                   </button>
                 );
               })}
-              {isLiveCam && hwZoomSupported && (
+              {cameraActive && hwZoomSupported && (
                 <span className="text-[9px] font-mono text-zinc-500 pl-1">OPT</span>
               )}
             </div>
@@ -4717,7 +4932,7 @@ export default function App() {
               }`}
               title="Camera Exposure Compensation (EV) & AE Lock"
             >
-              {isLiveCam && exposureCaps.exposureCompensationSupported
+              {cameraActive && exposureCaps.exposureCompensationSupported
                 ? `${cameraEv > 0 ? '+' : ''}${cameraEv.toFixed(1)} EV${aeLocked ? ' · AE-L' : ''}`
                 : aeLocked
                 ? 'AE-L'
@@ -4887,7 +5102,7 @@ export default function App() {
         <OpticsDrawer
           open={activeDrawer === 'optics'}
           pro={pro}
-          isLiveCam={isLiveCam}
+          cameraActive={cameraActive}
           cameraEv={cameraEv}
           aeLocked={aeLocked}
           exposureStatus={exposureStatus}
@@ -4951,15 +5166,10 @@ export default function App() {
         />
       </main>
 
-      {/* LIVE IPHONE-STYLE HORIZONTAL FILTER CAROUSEL */}
+      {/* STATIC LIGHTWEIGHT HORIZONTAL FILTER CAROUSEL */}
       <FilterCarousel
         open={filterCarouselOpen}
         mode={mode}
-        isLiveCam={isLiveCam}
-        sourceCanvasRef={srcCanvasRef}
-        webcamVideoRef={webcamVideoRef}
-        inputType={engineRef.current.inputType}
-        facingMode={facingMode}
         onSelectMode={selectFilmMode}
         onClose={() => setFilterCarouselOpen(false)}
       />

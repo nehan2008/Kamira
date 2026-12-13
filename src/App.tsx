@@ -4,6 +4,7 @@
  */
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Lock, RotateCcw, Settings, Unlock } from 'lucide-react';
 import {
   ASPECT_RATIOS,
   CAMERA_PRESETS,
@@ -47,12 +48,17 @@ import {
   renderVisualModes,
 } from './engine/filtersAndViewfinder';
 import {
+  applyHardwareExposureCompensation,
   applyHardwareShutterConstraint,
   ExposurePlan,
   findShutterOption,
+  formatEvValue,
+  getEffectiveEvRange,
   injectPngExposureMetadata,
   LongExposureAccumulator,
   probeCameraExposureCapabilities,
+  quantizeEvForHardware,
+  resetHardwareExposure,
   resolveExposurePlan,
 } from './engine/longExposure';
 import {
@@ -61,6 +67,17 @@ import {
   renderFocusPeakingAndZebras,
 } from './engine/cinemaScopes';
 import { detectPupils, generateDemoPortrait } from './engine/demoPortrait';
+import {
+  center,
+  clamp,
+  FaceTracker,
+  PinchZoom,
+  Point2D,
+  SubjectLock,
+  Track,
+  VirtualCamera,
+} from './engine/faceTrackMath';
+import { MediaPipeTrackers } from './engine/mediapipeTrackers';
 import { CameraTopBar, FlashMode } from './components/CameraTopBar';
 import { BottomShutterBar, CameraDialMode } from './components/BottomShutterBar';
 import { DarkroomDrawer, DarkroomTab } from './components/DarkroomDrawer';
@@ -68,6 +85,40 @@ import { OpticsDrawer } from './components/OpticsDrawer';
 import { PresetsDrawer } from './components/PresetsDrawer';
 import { FilterCarousel } from './components/FilterCarousel';
 import { GalleryModal } from './components/GalleryModal';
+import { TimedBurstSettingsSheet } from './components/TimedBurstSettingsSheet';
+import {
+  TimedBurstCompleteModal,
+  TimedBurstGeneratingModal,
+  TimedBurstLiveHud,
+  TimedBurstRecoveryDialog,
+  TimedBurstStopDialog,
+} from './components/TimedBurstOverlays';
+import {
+  buildFrameFilename,
+  buildFrameStorageKey,
+  computeSegmentFrameTargetMs,
+  deletePersistedTimedBurstVideo,
+  deleteSessionFramesAndSession,
+  formatTimedBurstFilename,
+  getNextTimedBurstSequenceNumber,
+  listPersistedTimedBurstVideos,
+  listRecoverableSessions,
+  listSessionFrames,
+  loadTimedBurstConfig,
+  PersistedTimedBurstVideo,
+  saveBurstFrame,
+  savePersistedTimedBurstVideo,
+  saveSessionRecord,
+  saveTimedBurstConfig,
+  TimedBurstConfig,
+  TimedBurstSession,
+  TimedBurstStatus,
+} from './engine/timedBurstStorage';
+import {
+  encodeTimedBurstFramesToVideo,
+  TimedBurstCancelledError,
+  TimedBurstEncodeProgress,
+} from './engine/timedBurstEncoder';
 
 const STORAGE_KEY = 'ascii_cam_vintage_v5';
 const CUSTOM_PRESETS_KEY = 'ascii_cam_custom_presets_v1';
@@ -148,10 +199,70 @@ export default function App() {
   const [exposureCaps, setExposureCaps] = useState<CameraExposureCapabilities>(() =>
     createDefaultCameraExposureCapabilities('demo')
   );
+  const [cameraEv, setCameraEv] = useState<number>(0);
+  const [aeLocked, setAeLocked] = useState<boolean>(false);
+  const [exposureStatus, setExposureStatus] = useState<{
+    error: string | null;
+    hardwareAppliedEv: number | null;
+    hardwareMode: string | null;
+  }>({ error: null, hardwareAppliedEv: null, hardwareMode: null });
   const [hwZoomSupported, setHwZoomSupported] = useState<boolean>(false);
   const [panoActive, setPanoActive] = useState<boolean>(false);
   const [panoStatus, setPanoStatus] = useState<{ slices: number; pct: number }>({ slices: 0, pct: 0 });
   const [tlFramesCount, setTlFramesCount] = useState<number>(0);
+
+  // Timed Burst mode state
+  const [tbConfig, setTbConfig] = useState<TimedBurstConfig>(() => loadTimedBurstConfig());
+  const [tbSettingsOpen, setTbSettingsOpen] = useState<boolean>(false);
+  const [tbStatus, setTbStatus] = useState<TimedBurstStatus>('idle');
+  const [tbCountdown, setTbCountdown] = useState<number | null>(null);
+  const [tbCapturedCount, setTbCapturedCount] = useState<number>(0);
+  const [tbTargetFrames, setTbTargetFrames] = useState<number | null>(null);
+  const [tbNextFrameInSec, setTbNextFrameInSec] = useState<number>(0);
+  const [tbElapsedSec, setTbElapsedSec] = useState<number>(0);
+  const [tbStopDialogOpen, setTbStopDialogOpen] = useState<boolean>(false);
+  const [tbRecoverSession, setTbRecoverSession] = useState<TimedBurstSession | null>(null);
+  const [tbGeneratingOpen, setTbGeneratingOpen] = useState<boolean>(false);
+  const [tbEncodeProgress, setTbEncodeProgress] = useState<TimedBurstEncodeProgress>({
+    processedFrames: 0,
+    totalFrames: 0,
+    percent: 0,
+    estimatedRemainingSec: null,
+    statusText: 'Preparing encoder...',
+  });
+  const [tbEncodeError, setTbEncodeError] = useState<string | null>(null);
+  const [tbCompletedVideo, setTbCompletedVideo] = useState<PersistedTimedBurstVideo | null>(null);
+  const [tbCompletedUrl, setTbCompletedUrl] = useState<string | null>(null);
+
+  // Live face-tracking, auto-framing, pinch-zoom & debug state
+  const [autoFrameEnabled, setAutoFrameEnabled] = useState<boolean>(true);
+  const [debugOverlay, setDebugOverlay] = useState<boolean>(false);
+  const [camErrorMsg, setCamErrorMsg] = useState<string | null>(null);
+  const [modelStatus, setModelStatus] = useState<{
+    loading: boolean;
+    error: string | null;
+    handWarning: string | null;
+    variant: 'full-range' | 'short-range' | null;
+  }>({ loading: false, error: null, handWarning: null, variant: null });
+  const [trackingHud, setTrackingHud] = useState<{
+    locked: boolean;
+    lockId: number | null;
+    lost: number;
+    tracksCount: number;
+    handSeen: boolean;
+    pinchEngaged: boolean;
+    zoom: number;
+    fps: number;
+  }>({
+    locked: false,
+    lockId: null,
+    lost: 0,
+    tracksCount: 0,
+    handSeen: false,
+    pinchEngaged: false,
+    zoom: 1.0,
+    fps: 0,
+  });
 
   // Refs for DOM & offscreen rendering buffers
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -166,6 +277,7 @@ export default function App() {
   const fxCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const effCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const captureCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const recCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const thumbCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const leSampleCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const lePreviewCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -195,6 +307,50 @@ export default function App() {
   const leFinalizingRef = useRef<boolean>(false);
   const leFinalizeRef = useRef<(() => void) | null>(null);
   const hwExposureAppliedUsRef = useRef<number | null>(null);
+  const cameraEvRef = useRef<number>(0);
+  const aeLockedRef = useRef<boolean>(false);
+  const exposureQueueRef = useRef<{
+    inFlight: boolean;
+    pending: { ev: number; aeLocked: boolean; manualShutterLocked: boolean } | null;
+  }>({ inFlight: false, pending: null });
+  const mpTrackersRef = useRef<MediaPipeTrackers | null>(null);
+  const hasRequestedInitialCamRef = useRef<boolean>(false);
+  const tbSessionRef = useRef<TimedBurstSession | null>(null);
+  const tbConfigRef = useRef<TimedBurstConfig>(tbConfig);
+  tbConfigRef.current = tbConfig;
+  const tbStatusRef = useRef<TimedBurstStatus>('idle');
+  tbStatusRef.current = tbStatus;
+  const tbTickerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const tbCountdownRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const tbAbortEncodeRef = useRef<boolean>(false);
+  const tbWakeLockRef = useRef<{ release?: () => Promise<void> } | null>(null);
+  const tbCapturingFrameRef = useRef<boolean>(false);
+  const tbSegmentStartMsRef = useRef<number>(0);
+  const tbSegmentFramesRef = useRef<number>(0);
+  const tbBaseElapsedMsRef = useRef<number>(0);
+  const tbEncodeSessionRef = useRef<TimedBurstSession | null>(null);
+  const faceTrackRef = useRef({
+    tracker: new FaceTracker(15, 0.6),
+    lock: new SubjectLock(150),
+    vcam: new VirtualCamera(1280, 720, {
+      smooth: 0.30,
+      fill: 0.30,
+      zoomMax: 3.5,
+      zoomMin: 1.4,
+      deadzone: 0.03,
+      anchorY: 1.0,
+      lead: 0.8,
+    }),
+    pinch: new PinchZoom(0.9, 3),
+    tracks: [] as Track[],
+    hand: null as Point2D[] | null,
+    autoFrame: true,
+    debugOverlay: false,
+    lastVideoTime: -1,
+    lastDetectAt: 0,
+    lastHudSyncAt: 0,
+    holdFrames: 30,
+  });
 
   // Mutable 60fps engine state mirror
   const engineRef = useRef({
@@ -226,6 +382,8 @@ export default function App() {
     dialMode: 'photo' as CameraDialMode,
     flashMode: 'off' as FlashMode,
     hdrEnabled: false,
+    cameraEv: 0,
+    aeLocked: false,
     avgSceneLum: 120,
     eyes: {
       lx: 0.41,
@@ -311,7 +469,29 @@ export default function App() {
     engineRef.current.facingMode = facingMode;
     engineRef.current.flashMode = flashMode;
     engineRef.current.hdrEnabled = hdrEnabled;
-  }, [mode, styleId, light, color, detail, fx, pro, studio, isRecording, dialMode, facingMode, flashMode, hdrEnabled]);
+    engineRef.current.cameraEv = cameraEv;
+    engineRef.current.aeLocked = aeLocked;
+    cameraEvRef.current = cameraEv;
+    aeLockedRef.current = aeLocked;
+    faceTrackRef.current.autoFrame = autoFrameEnabled;
+    faceTrackRef.current.debugOverlay = debugOverlay;
+  }, [
+    mode,
+    styleId,
+    light,
+    color,
+    detail,
+    fx,
+    pro,
+    studio,
+    isRecording,
+    dialMode,
+    facingMode,
+    flashMode,
+    hdrEnabled,
+    autoFrameEnabled,
+    debugOverlay,
+  ]);
 
   // Save key user preferences
   useEffect(() => {
@@ -463,6 +643,10 @@ export default function App() {
       out.width = bufW;
       out.height = bufH;
     }
+    if (recCanvasRef.current && (recCanvasRef.current.width !== bufW || recCanvasRef.current.height !== bufH)) {
+      recCanvasRef.current.width = bufW;
+      recCanvasRef.current.height = bufH;
+    }
   }, [getSourceDims, getTargetAspect]);
 
   useEffect(() => {
@@ -484,42 +668,274 @@ export default function App() {
     }
   }, []);
 
-  const stopLiveWebcam = useCallback((silent = false) => {
-    if (engineRef.current.computational.leActive) {
-      engineRef.current.computational.leActive = false;
-      leAccumulatorRef.current.reset();
-      setLeActive(false);
+  const syncTrackingHudNow = useCallback(() => {
+    const ft = faceTrackRef.current;
+    setTrackingHud({
+      locked: ft.lock.active,
+      lockId: ft.lock.id,
+      lost: ft.lock.lost,
+      tracksCount: ft.tracks.length,
+      handSeen: ft.hand !== null,
+      pinchEngaged: ft.pinch.engaged,
+      zoom: Number(ft.vcam.zoom.toFixed(2)),
+      fps: engineRef.current.lastFps,
+    });
+  }, []);
+
+  const resetTrackingPipeline = useCallback(() => {
+    const ft = faceTrackRef.current;
+    ft.tracker.reset();
+    ft.lock.clear();
+    ft.pinch.reset();
+    ft.vcam.user = 1.0;
+    ft.vcam.base = 1.0;
+    ft.tracks = [];
+    ft.hand = null;
+    ft.lastVideoTime = -1;
+    ft.lastDetectAt = 0;
+    syncTrackingHudNow();
+  }, [syncTrackingHudNow]);
+
+  const ensureModelsLoaded = useCallback(async () => {
+    if (!mpTrackersRef.current) {
+      mpTrackersRef.current = new MediaPipeTrackers();
     }
-    if (webcamStreamRef.current) {
-      void setTrackTorch(false);
-      webcamStreamRef.current.getTracks().forEach((t) => t.stop());
-      webcamStreamRef.current = null;
+    const mp = mpTrackersRef.current;
+    if (mp.status === 'ready') return;
+    setModelStatus({ loading: true, error: null, handWarning: null, variant: mp.faceModelVariant });
+    try {
+      await mp.init();
+      setModelStatus({
+        loading: false,
+        error: null,
+        handWarning: mp.handErrorMessage,
+        variant: mp.faceModelVariant,
+      });
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Unable to initialize MediaPipe tracking models.';
+      setModelStatus({
+        loading: false,
+        error: msg,
+        handWarning: mp.handErrorMessage,
+        variant: null,
+      });
     }
-    if (webcamVideoRef.current) {
-      webcamVideoRef.current.srcObject = null;
+  }, []);
+
+  const flushExposureQueue = useCallback(async () => {
+    const q = exposureQueueRef.current;
+    if (q.inFlight) return;
+    q.inFlight = true;
+    try {
+      while (q.pending) {
+        const next = q.pending;
+        q.pending = null;
+        const stream = webcamStreamRef.current;
+        const track = stream?.getVideoTracks()[0];
+        const caps = engineRef.current.exposureCaps;
+        const res = await applyHardwareExposureCompensation(
+          track,
+          next.ev,
+          next.aeLocked,
+          caps,
+          next.manualShutterLocked
+        );
+        if (res.applied) {
+          setExposureStatus({
+            error: null,
+            hardwareAppliedEv: res.appliedEv,
+            hardwareMode: res.appliedMode,
+          });
+        } else {
+          setExposureStatus((prev) => ({
+            error: res.error,
+            hardwareAppliedEv: res.appliedEv ?? prev.hardwareAppliedEv,
+            hardwareMode: res.appliedMode ?? prev.hardwareMode,
+          }));
+          if (next.aeLocked && !res.aeLockedApplied) {
+            aeLockedRef.current = false;
+            engineRef.current.aeLocked = false;
+            setAeLocked(false);
+          }
+        }
+      }
+    } finally {
+      q.inFlight = false;
     }
-    engineRef.current.hardwareZoom = { supported: false, min: 1, max: 1, step: 0.1 };
-    engineRef.current.hardwareTorch = { supported: false };
+  }, []);
+
+  const scheduleHardwareExposureApply = useCallback(
+    (nextEv: number, nextAeLocked: boolean) => {
+      const caps = engineRef.current.exposureCaps;
+      if (engineRef.current.inputType !== 'webcam' || !webcamStreamRef.current) {
+        setExposureStatus({
+          error: 'Start live camera to apply hardware exposure control.',
+          hardwareAppliedEv: null,
+          hardwareMode: null,
+        });
+        return;
+      }
+      const range = getEffectiveEvRange(caps);
+      if (!range.supported && !nextAeLocked) {
+        setExposureStatus({
+          error: 'Hardware EV compensation is not supported by this camera/browser.',
+          hardwareAppliedEv: null,
+          hardwareMode: caps.currentExposureMode,
+        });
+        return;
+      }
+      const manualShutterLocked =
+        !nextAeLocked && engineRef.current.pro.longExposure.duration !== 'auto' && caps.exposureTimeSupported;
+      exposureQueueRef.current.pending = {
+        ev: nextEv,
+        aeLocked: nextAeLocked,
+        manualShutterLocked,
+      };
+      void flushExposureQueue();
+    },
+    [flushExposureQueue]
+  );
+
+  const handleChangeCameraEv = useCallback(
+    (rawEv: number) => {
+      const caps = engineRef.current.exposureCaps;
+      const range = getEffectiveEvRange(caps);
+      if (!range.supported) {
+        setExposureStatus({
+          error:
+            engineRef.current.inputType === 'webcam'
+              ? 'Hardware EV compensation is not supported by this camera/browser.'
+              : 'Start live camera to adjust hardware exposure.',
+          hardwareAppliedEv: null,
+          hardwareMode: caps.currentExposureMode,
+        });
+        return;
+      }
+      const quantized = quantizeEvForHardware(rawEv, caps);
+      cameraEvRef.current = quantized;
+      engineRef.current.cameraEv = quantized;
+      setCameraEv(quantized);
+      // Applying EV bias re-enables AE if AE was locked in manual mode so bias takes effect
+      scheduleHardwareExposureApply(quantized, aeLockedRef.current);
+    },
+    [scheduleHardwareExposureApply]
+  );
+
+  const handleResetCameraEv = useCallback(() => {
+    cameraEvRef.current = 0;
+    engineRef.current.cameraEv = 0;
+    aeLockedRef.current = false;
+    engineRef.current.aeLocked = false;
     hwExposureAppliedUsRef.current = null;
-    setHwZoomSupported(false);
-    if (engineRef.current.inputType === 'webcam') {
-      engineRef.current.inputType = 'image';
-      const fallbackCaps = createDefaultCameraExposureCapabilities('image');
-      engineRef.current.exposureCaps = fallbackCaps;
-      setExposureCaps(fallbackCaps);
-      setIsLiveCam(false);
-      syncCanvasDimensions();
-      if (!silent) showToast('Live Cam stopped');
+    exposureQueueRef.current.pending = null;
+    setCameraEv(0);
+    setAeLocked(false);
+    setPro((p) =>
+      p.longExposure.duration === 'auto'
+        ? p
+        : { ...p, longExposure: { ...p.longExposure, duration: 'auto' } }
+    );
+    setLight((l) => (l.exposure === 0 ? l : { ...l, exposure: 0 }));
+
+    const track = webcamStreamRef.current?.getVideoTracks()[0];
+    const caps = engineRef.current.exposureCaps;
+    if (engineRef.current.inputType === 'webcam' && track && track.readyState === 'live') {
+      void resetHardwareExposure(track, caps).then((res) => {
+        if (res.applied) {
+          setExposureStatus({
+            error: null,
+            hardwareAppliedEv: res.appliedEv ?? 0,
+            hardwareMode: res.appliedMode ?? 'continuous',
+          });
+          showToast('Auto Exposure restored (0.0 EV)');
+        } else {
+          setExposureStatus({
+            error: null,
+            hardwareAppliedEv: null,
+            hardwareMode: res.appliedMode,
+          });
+          showToast('Auto Exposure restored');
+        }
+      });
+    } else {
+      setExposureStatus({ error: null, hardwareAppliedEv: null, hardwareMode: null });
+      showToast('Exposure reset to Normal (0.0 EV)');
     }
-  }, [setTrackTorch, showToast, syncCanvasDimensions]);
+  }, [showToast]);
+
+  const handleToggleAeLock = useCallback(() => {
+    const caps = engineRef.current.exposureCaps;
+    if (engineRef.current.inputType !== 'webcam' || !webcamStreamRef.current) {
+      showToast('Start live camera to lock Auto Exposure');
+      return;
+    }
+    if (!caps.exposureLockSupported) {
+      setExposureStatus((prev) => ({
+        ...prev,
+        error: 'Exposure Lock (AE-L) is not supported by this camera/browser.',
+      }));
+      showToast('AE Lock unsupported on this camera');
+      return;
+    }
+    const nextLocked = !aeLockedRef.current;
+    aeLockedRef.current = nextLocked;
+    engineRef.current.aeLocked = nextLocked;
+    setAeLocked(nextLocked);
+    scheduleHardwareExposureApply(cameraEvRef.current, nextLocked);
+    showToast(nextLocked ? 'Exposure Locked (AE-L)' : 'Auto Exposure Resumed');
+  }, [scheduleHardwareExposureApply, showToast]);
+
+  const stopLiveWebcam = useCallback(
+    (silent = false) => {
+      if (engineRef.current.computational.leActive) {
+        engineRef.current.computational.leActive = false;
+        leAccumulatorRef.current.reset();
+        setLeActive(false);
+      }
+      if (webcamStreamRef.current) {
+        void setTrackTorch(false);
+        webcamStreamRef.current.getTracks().forEach((t) => {
+          t.onended = null;
+          t.stop();
+        });
+        webcamStreamRef.current = null;
+      }
+      if (webcamVideoRef.current) {
+        webcamVideoRef.current.srcObject = null;
+      }
+      engineRef.current.hardwareZoom = { supported: false, min: 1, max: 1, step: 0.1 };
+      engineRef.current.hardwareTorch = { supported: false };
+      hwExposureAppliedUsRef.current = null;
+      exposureQueueRef.current.pending = null;
+      aeLockedRef.current = false;
+      engineRef.current.aeLocked = false;
+      setAeLocked(false);
+      setExposureStatus({ error: null, hardwareAppliedEv: null, hardwareMode: null });
+      setHwZoomSupported(false);
+      resetTrackingPipeline();
+      if (engineRef.current.inputType === 'webcam') {
+        engineRef.current.inputType = 'image';
+        const fallbackCaps = createDefaultCameraExposureCapabilities('image');
+        engineRef.current.exposureCaps = fallbackCaps;
+        setExposureCaps(fallbackCaps);
+        setIsLiveCam(false);
+        syncCanvasDimensions();
+        if (!silent) showToast('Live Cam stopped');
+      }
+    },
+    [resetTrackingPipeline, setTrackTorch, showToast, syncCanvasDimensions]
+  );
 
   const startLiveWebcam = useCallback(
     async (overrideFacing?: 'user' | 'environment') => {
       try {
         if (!navigator.mediaDevices?.getUserMedia) {
+          setCamErrorMsg('Camera API unavailable in this browser. Using fallback studio portrait.');
           showToast('Camera API unavailable in this browser');
           return;
         }
+        setCamErrorMsg(null);
         stopLiveWebcam(true);
         const targetFacing = overrideFacing || engineRef.current.facingMode;
         const stream = await navigator.mediaDevices.getUserMedia({
@@ -531,8 +947,22 @@ export default function App() {
         if (vid) {
           vid.srcObject = stream;
           await vid.play();
+          if (vid.videoWidth > 0 && vid.videoHeight > 0) {
+            faceTrackRef.current.vcam.setFrameSize(vid.videoWidth, vid.videoHeight);
+          }
         }
         const track = stream.getVideoTracks()[0];
+        if (track) {
+          track.onended = () => {
+            setExposureStatus({
+              error: 'Camera session interrupted — exposure control unavailable.',
+              hardwareAppliedEv: null,
+              hardwareMode: null,
+            });
+            setCamErrorMsg('Camera session ended unexpectedly. Click Retry Camera to reconnect.');
+            setIsLiveCam(false);
+          };
+        }
         if (track?.getCapabilities) {
           const caps = track.getCapabilities() as MediaTrackCapabilities & {
             zoom?: { min: number; max: number; step: number };
@@ -555,10 +985,12 @@ export default function App() {
         engineRef.current.motionRing = [];
         setIsLiveCam(true);
         syncCanvasDimensions();
+        void ensureModelsLoaded();
 
         const probedCaps = await probeCameraExposureCapabilities(track, 'webcam');
         engineRef.current.exposureCaps = probedCaps;
         setExposureCaps(probedCaps);
+
         const curShutterOpt = findShutterOption(engineRef.current.pro.longExposure.duration);
         if (curShutterOpt.id !== 'auto') {
           const hwRes = await applyHardwareShutterConstraint(track, curShutterOpt, probedCaps);
@@ -567,13 +999,82 @@ export default function App() {
           hwExposureAppliedUsRef.current = null;
         }
 
+        // Preserve existing user EV/AE-L if active; otherwise leave native hardware Auto Exposure untouched on startup
+        const evRange = getEffectiveEvRange(probedCaps);
+        const userChangedExposure =
+          Math.abs(cameraEvRef.current) >= 0.05 || aeLockedRef.current || curShutterOpt.id !== 'auto';
+
+        if (userChangedExposure && evRange.supported && curShutterOpt.id === 'auto') {
+          const preservedEv = quantizeEvForHardware(cameraEvRef.current, probedCaps);
+          cameraEvRef.current = preservedEv;
+          engineRef.current.cameraEv = preservedEv;
+          setCameraEv(preservedEv);
+          const evRes = await applyHardwareExposureCompensation(
+            track,
+            preservedEv,
+            aeLockedRef.current,
+            probedCaps,
+            false
+          );
+          setExposureStatus({
+            error: evRes.error,
+            hardwareAppliedEv: evRes.appliedEv,
+            hardwareMode: evRes.appliedMode,
+          });
+        } else if (
+          curShutterOpt.id === 'auto' &&
+          !aeLockedRef.current &&
+          probedCaps.currentExposureMode === 'manual' &&
+          probedCaps.exposureModeSupported &&
+          probedCaps.supportedExposureModes.includes('continuous') &&
+          track.applyConstraints
+        ) {
+          // Recover normal Auto Exposure if camera driver opened in leftover manual mode
+          try {
+            await track.applyConstraints({
+              advanced: [{ exposureMode: 'continuous' } as MediaTrackConstraintSet],
+            });
+          } catch {
+            // ignore if driver rejects mode switch
+          }
+          cameraEvRef.current = 0;
+          engineRef.current.cameraEv = 0;
+          setCameraEv(0);
+          setExposureStatus({
+            error: null,
+            hardwareAppliedEv: probedCaps.currentHardwareEv,
+            hardwareMode: 'continuous',
+          });
+        } else {
+          if (!evRange.supported) {
+            cameraEvRef.current = 0;
+            engineRef.current.cameraEv = 0;
+            setCameraEv(0);
+          }
+          setExposureStatus({
+            error: null,
+            hardwareAppliedEv: probedCaps.currentHardwareEv,
+            hardwareMode:
+              probedCaps.currentExposureMode ?? (probedCaps.exposureModeSupported ? 'continuous' : null),
+          });
+        }
+
         showToast(`Live Cam active (${targetFacing === 'user' ? 'Front' : 'Rear'})`);
-      } catch {
-        showToast('Camera permission denied — using studio portrait');
+      } catch (err) {
+        const detail =
+          err instanceof DOMException && (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError')
+            ? 'Camera permission was denied. Allow camera access in browser settings and click Retry Camera.'
+            : err instanceof DOMException && err.name === 'NotFoundError'
+            ? 'No webcam was found on this device. Using fallback studio portrait.'
+            : err instanceof Error
+            ? `Could not access webcam: ${err.message}`
+            : 'Camera unavailable or permission denied.';
+        setCamErrorMsg(detail);
+        showToast('Camera unavailable — using studio portrait');
         setIsLiveCam(false);
       }
     },
-    [showToast, stopLiveWebcam, syncCanvasDimensions]
+    [ensureModelsLoaded, showToast, stopLiveWebcam, syncCanvasDimensions]
   );
 
   const flipCameraLens = useCallback(async () => {
@@ -586,12 +1087,13 @@ export default function App() {
     engineRef.current.focusCrop.anchorY = 0.44;
     engineRef.current.focusCrop.effectiveFocus = { x: 0.5, y: 0.44 };
     setPro((p) => ({ ...p, focusPoint: { x: 0.5, y: 0.44 } }));
+    resetTrackingPipeline();
     if (engineRef.current.inputType === 'webcam') {
       await startLiveWebcam(next);
     } else {
       showToast(`Next lens: ${next === 'user' ? 'Front' : 'Rear'}`);
     }
-  }, [facingMode, showToast, startLiveWebcam]);
+  }, [facingMode, resetTrackingPipeline, showToast, startLiveWebcam]);
 
   const setZoomLevel = useCallback(async (newZoom: number) => {
     const z = Math.max(1.0, Math.min(8.0, Number(newZoom) || 1.0));
@@ -613,6 +1115,69 @@ export default function App() {
       }
     }
   }, []);
+
+  const unlockTrackedSubject = useCallback(() => {
+    const ft = faceTrackRef.current;
+    if (!ft.lock.active) return;
+    ft.lock.clear();
+    ft.pinch.reset();
+    ft.hand = null;
+    ft.vcam.user = 1.0;
+    syncTrackingHudNow();
+    showToast('Subject unlocked — easing to full view');
+  }, [showToast, syncTrackingHudNow]);
+
+  const lockLargestSubject = useCallback(() => {
+    const ft = faceTrackRef.current;
+    if (ft.lock.lockLargest(ft.tracks)) {
+      syncTrackingHudNow();
+      showToast(`Locked on #${ft.lock.id}`);
+    } else {
+      showToast('No face detected to lock');
+    }
+  }, [showToast, syncTrackingHudNow]);
+
+  const adjustVirtualZoomStep = useCallback(
+    (factor: number) => {
+      const ft = faceTrackRef.current;
+      if (ft.lock.active) {
+        ft.vcam.adjust(factor);
+        syncTrackingHudNow();
+      } else {
+        void setZoomLevel(engineRef.current.pro.zoom * factor);
+      }
+    },
+    [setZoomLevel, syncTrackingHudNow]
+  );
+
+  const resetVirtualZoom = useCallback(() => {
+    const ft = faceTrackRef.current;
+    ft.vcam.user = 1.0;
+    ft.pinch.reset();
+    if (!ft.lock.active) {
+      void setZoomLevel(1.0);
+    }
+    syncTrackingHudNow();
+    showToast('Zoom reset');
+  }, [setZoomLevel, showToast, syncTrackingHudNow]);
+
+  const toggleAutoFrameMode = useCallback(() => {
+    setAutoFrameEnabled((prev) => {
+      const next = !prev;
+      faceTrackRef.current.autoFrame = next;
+      showToast(`Auto-Frame ${next ? 'ON' : 'OFF'}`);
+      return next;
+    });
+  }, [showToast]);
+
+  const toggleDebugOverlayMode = useCallback(() => {
+    setDebugOverlay((prev) => {
+      const next = !prev;
+      faceTrackRef.current.debugOverlay = next;
+      showToast(`Tracking Debug ${next ? 'ON' : 'OFF'}`);
+      return next;
+    });
+  }, [showToast]);
 
   const renderCleanExportFrame = useCallback(
     (
@@ -681,7 +1246,19 @@ export default function App() {
         ctx.restore();
       }
       applyPostOverlaysAndCinemaFx(ctx, targetCanvas, w, h, now, eng.fx, eng.pro);
-      renderAnalogViewfinderAndGuides(ctx, w, h, now, eng.pro, eng.light.exposure, eng.avgSceneLum, false, true);
+      const activeCamEv =
+        eng.inputType === 'webcam' && eng.exposureCaps.exposureCompensationSupported ? eng.cameraEv : 0;
+      renderAnalogViewfinderAndGuides(
+        ctx,
+        w,
+        h,
+        now,
+        eng.pro,
+        activeCamEv + eng.light.exposure,
+        eng.avgSceneLum,
+        false,
+        true
+      );
     },
     []
   );
@@ -731,14 +1308,20 @@ export default function App() {
           : eng.exposureCaps.currentExposureUs != null
           ? eng.exposureCaps.currentExposureUs / 1e6
           : null;
+      const hwEvActive =
+        eng.inputType === 'webcam' && eng.exposureCaps.exposureCompensationSupported;
+      const totalEv = (hwEvActive ? eng.cameraEv : 0) + eng.light.exposure;
       return {
         shutterLabel: opt.label,
         shutterSec: opt.seconds ?? hwSec,
         method: plan.method,
         methodLabel: plan.detailLabel,
         iso: Math.round(eng.pro.isoGrain),
-        ev: Number(eng.light.exposure.toFixed(1)),
+        ev: Number(totalEv.toFixed(2)),
         hardwareExposureAppliedUs: hwExposureAppliedUsRef.current,
+        hardwareEvApplied: hwEvActive ? eng.cameraEv : null,
+        aeLocked: eng.aeLocked,
+        exposureSource: hwEvActive ? 'hardware' : eng.light.exposure !== 0 ? 'darkroom' : 'neutral',
         ...override,
       };
     },
@@ -986,39 +1569,24 @@ export default function App() {
   );
 
   const applyCinemaTrackConstraints = useCallback(
-    async (targetDial: CameraDialMode, fps: number, shutterAngle: number) => {
+    async (targetDial: CameraDialMode, fps: number, _shutterAngle: number) => {
       if (engineRef.current.inputType !== 'webcam' || !webcamStreamRef.current) return;
       const track = webcamStreamRef.current.getVideoTracks()[0];
       if (!track?.applyConstraints) return;
-      const targetFps = targetDial === 'slomo' ? 60 : fps;
+      const targetFps = targetDial === 'slomo' ? 60 : targetDial === 'video' ? fps : 30;
       try {
         await track.applyConstraints({ frameRate: { ideal: targetFps } });
       } catch {
         // browser/camera may lock sensor framerate
       }
+      // Preserve Auto Exposure + EV compensation (or user AE Lock) across Photo/Video mode switches;
+      // never force exposureMode:'manual' on mode switch unless manual shutter or AE Lock is active.
       const caps = engineRef.current.exposureCaps;
-      if ((targetDial === 'video' || targetDial === 'slomo') && caps.exposureTimeSupported) {
-        const cineSec = shutterAngle / (360 * Math.max(24, targetFps));
-        const targetUs = Math.round(cineSec * 1e6);
-        const clamped100Us = Math.round(
-          Math.max(caps.minExposureUs || 100, Math.min(caps.maxExposureUs || 1e6, targetUs)) / 100
-        );
-        try {
-          await track.applyConstraints({
-            advanced: [
-              {
-                exposureMode: 'manual',
-                exposureTime: clamped100Us,
-              } as MediaTrackConstraintSet & { exposureMode?: string; exposureTime?: number },
-            ],
-          });
-          hwExposureAppliedUsRef.current = clamped100Us * 100;
-        } catch {
-          // keep sensor auto exposure if locked
-        }
+      if (getEffectiveEvRange(caps).supported || aeLockedRef.current) {
+        scheduleHardwareExposureApply(cameraEvRef.current, aeLockedRef.current);
       }
     },
-    []
+    [scheduleHardwareExposureApply]
   );
 
   const stopTimelapseRecording = useCallback(async () => {
@@ -1030,6 +1598,7 @@ export default function App() {
       clearInterval(recTimerRef.current);
       recTimerRef.current = null;
     }
+    engineRef.current.isRecording = false;
     setIsRecording(false);
     const frames = timelapseFramesRef.current;
     timelapseFramesRef.current = [];
@@ -1114,28 +1683,32 @@ export default function App() {
     }
     void setTrackTorch(false);
     setRetinaFlashActive(false);
+    engineRef.current.isRecording = false;
     setIsRecording(false);
   }, [setTrackTorch, stopTimelapseRecording]);
 
   const startTimelapseRecording = useCallback(() => {
     const out = outCanvasRef.current;
-    if (!out) return;
+    const recSource = recCanvasRef.current || out;
+    if (!out || !recSource) return;
+    renderCleanExportFrame(recSource);
     const intervalSec = Math.max(0.5, engineRef.current.pro.cinemaVideo.timelapseIntervalSec || 1);
     const snapFrame = () => {
-      const curOut = outCanvasRef.current;
-      if (!curOut) return;
+      const curSrc = recCanvasRef.current || outCanvasRef.current;
+      if (!curSrc || curSrc.width <= 0 || curSrc.height <= 0) return;
       const cap = document.createElement('canvas');
-      const sc = Math.min(1, 960 / Math.max(curOut.width, curOut.height));
-      cap.width = Math.max(160, Math.round(curOut.width * sc));
-      cap.height = Math.max(120, Math.round(curOut.height * sc));
+      const sc = Math.min(1, 960 / Math.max(curSrc.width, curSrc.height));
+      cap.width = Math.max(160, Math.round(curSrc.width * sc));
+      cap.height = Math.max(120, Math.round(curSrc.height * sc));
       const cCtx = cap.getContext('2d', { alpha: false });
       if (cCtx) {
-        cCtx.drawImage(curOut, 0, 0, cap.width, cap.height);
+        cCtx.drawImage(curSrc, 0, 0, cap.width, cap.height);
         timelapseFramesRef.current.push(cap);
         setTlFramesCount(timelapseFramesRef.current.length);
       }
     };
 
+    engineRef.current.isRecording = true;
     timelapseFramesRef.current = [];
     snapFrame();
     setIsRecording(true);
@@ -1154,7 +1727,7 @@ export default function App() {
     recTimerRef.current = setInterval(() => {
       setRecordingSeconds((s) => s + 1);
     }, 1000);
-  }, [playBeep, showToast, stopTimelapseRecording]);
+  }, [playBeep, renderCleanExportFrame, showToast, stopTimelapseRecording]);
 
   const startVideoRecording = useCallback(async () => {
     if (engineRef.current.dialMode === 'timelapse') {
@@ -1162,7 +1735,8 @@ export default function App() {
       return;
     }
     const out = outCanvasRef.current;
-    if (!out || typeof MediaRecorder === 'undefined') {
+    const recSource = recCanvasRef.current || out;
+    if (!out || !recSource || typeof MediaRecorder === 'undefined') {
       showToast('Video recording unsupported in this browser');
       return;
     }
@@ -1170,7 +1744,9 @@ export default function App() {
       const eng = engineRef.current;
       const isSlomo = eng.dialMode === 'slomo';
       const targetFps = isSlomo ? 60 : Math.max(24, eng.pro.cinemaVideo.fps);
-      const canvasStream = out.captureStream(targetFps);
+      renderCleanExportFrame(recSource);
+      eng.isRecording = true;
+      const canvasStream = recSource.captureStream(targetFps);
       const combinedStream = new MediaStream(canvasStream.getVideoTracks());
 
       if (!isSlomo && eng.pro.cinemaVideo.recordAudio && navigator.mediaDevices?.getUserMedia) {
@@ -1233,9 +1809,10 @@ export default function App() {
         micStreamRef.current.getTracks().forEach((t) => t.stop());
         micStreamRef.current = null;
       }
+      engineRef.current.isRecording = false;
       showToast('Could not start video recording');
     }
-  }, [addCapture, playBeep, setTrackTorch, showToast, startTimelapseRecording]);
+  }, [addCapture, playBeep, renderCleanExportFrame, setTrackTorch, showToast, startTimelapseRecording]);
 
   const updatePanoPreviewUi = useCallback((pct: number) => {
     const stitcher = panoStitcherRef.current;
@@ -1519,6 +2096,9 @@ export default function App() {
         const track = webcamStreamRef.current.getVideoTracks()[0];
         const hwRes = await applyHardwareShutterConstraint(track, opt, caps);
         hwExposureAppliedUsRef.current = hwRes.actualUs;
+        if (speedId === 'auto') {
+          scheduleHardwareExposureApply(cameraEvRef.current, aeLockedRef.current);
+        }
       } else {
         hwExposureAppliedUsRef.current = null;
       }
@@ -1529,14 +2109,501 @@ export default function App() {
           : `Shutter ${opt.label} · ${plan.badge}`
       );
     },
-    [cancelLongExposure, showToast]
+    [cancelLongExposure, scheduleHardwareExposureApply, showToast]
   );
+
+  // ---------- Timed Burst Interval Capture & Video Generation ----------
+  const releaseTimedBurstWakeLock = useCallback(() => {
+    const wl = tbWakeLockRef.current;
+    tbWakeLockRef.current = null;
+    if (wl?.release) {
+      void wl.release().catch(() => {});
+    }
+  }, []);
+
+  const acquireTimedBurstWakeLock = useCallback(async () => {
+    if (!tbConfigRef.current.keepScreenAwake) return;
+    try {
+      const nav = navigator as Navigator & {
+        wakeLock?: { request: (type: 'screen') => Promise<{ release?: () => Promise<void> }> };
+      };
+      if (nav.wakeLock?.request && !tbWakeLockRef.current) {
+        tbWakeLockRef.current = await nav.wakeLock.request('screen');
+      }
+    } catch {
+      // Wake Lock unavailable or disallowed
+    }
+  }, []);
+
+  const clearTimedBurstTimers = useCallback(() => {
+    if (tbTickerRef.current) {
+      clearInterval(tbTickerRef.current);
+      tbTickerRef.current = null;
+    }
+    if (tbCountdownRef.current) {
+      clearInterval(tbCountdownRef.current);
+      tbCountdownRef.current = null;
+    }
+    setTbCountdown(null);
+  }, []);
+
+  const generateTimedBurstVideo = useCallback(
+    async (session: TimedBurstSession) => {
+      clearTimedBurstTimers();
+      releaseTimedBurstWakeLock();
+      tbEncodeSessionRef.current = session;
+      tbAbortEncodeRef.current = false;
+      setTbStatus('generating');
+      setTbStopDialogOpen(false);
+      setTbEncodeError(null);
+      setTbGeneratingOpen(true);
+      setTbEncodeProgress({
+        processedFrames: 0,
+        totalFrames: session.capturedCount,
+        percent: 2,
+        estimatedRemainingSec: null,
+        statusText: 'Loading frames...',
+      });
+
+      try {
+        const frames = await listSessionFrames(session.id);
+        if (frames.length === 0) {
+          throw new Error('No captured frames were found for this Timed Burst session.');
+        }
+
+        const result = await encodeTimedBurstFramesToVideo({
+          totalFrames: frames.length,
+          fps: session.config.playbackFps,
+          loadFrameBlob: async (idx) => {
+            const rec = frames[idx - 1];
+            if (!rec) throw new Error(`Missing captured frame #${idx}`);
+            return rec.blob;
+          },
+          onProgress: (prog) => setTbEncodeProgress(prog),
+          shouldAbort: () => tbAbortEncodeRef.current,
+        });
+
+        const nowDate = new Date();
+        const seqNum = await getNextTimedBurstSequenceNumber(nowDate);
+        const filename = formatTimedBurstFilename(nowDate, seqNum, result.extension);
+        const videoId = `tb_vid_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+        const actualCaptureDurationSec = Math.max(
+          0,
+          Math.round((session.activeElapsedMs || 0) / 1000)
+        );
+        const filmCode =
+          FILTER_CATALOG.find((f) => f.id === session.filmMode)?.code ||
+          session.filmMode.toUpperCase();
+
+        const persisted: PersistedTimedBurstVideo = {
+          id: videoId,
+          sessionId: session.id,
+          filename,
+          mimeType: result.mimeType,
+          blob: result.blob,
+          createdAt: Date.now(),
+          width: result.width,
+          height: result.height,
+          sizeBytes: result.blob.size,
+          totalFrames: frames.length,
+          intervalSec: session.config.intervalSec,
+          playbackFps: session.config.playbackFps,
+          actualCaptureDurationSec,
+          videoDurationSec: result.durationSec,
+          encoderMethod: result.encoderMethod,
+          filmCode,
+        };
+
+        await savePersistedTimedBurstVideo(persisted);
+        await deleteSessionFramesAndSession(session.id);
+        tbSessionRef.current = null;
+
+        const videoUrl = URL.createObjectURL(result.blob);
+        blobUrlsRef.current.add(videoUrl);
+
+        const galleryItem: CaptureItem = {
+          id: persisted.createdAt,
+          timestamp: nowDate.toLocaleTimeString(),
+          kind: 'video',
+          primaryUrl: videoUrl,
+          frames: [],
+          isMotion: false,
+          filmCode,
+          videoModeTag: 'TIMED BURST',
+          album: 'timed_burst',
+          mimeType: result.mimeType,
+          downloadFilename: filename,
+          timedBurstMeta: {
+            sessionId: session.id,
+            persistedVideoId: videoId,
+            totalFrames: frames.length,
+            intervalSec: session.config.intervalSec,
+            playbackFps: session.config.playbackFps,
+            actualCaptureDurationSec,
+            videoDurationSec: result.durationSec,
+            width: result.width,
+            height: result.height,
+            fileSizeBytes: result.blob.size,
+            encoderMethod: result.encoderMethod,
+          },
+        };
+        addCapture(galleryItem);
+
+        setTbGeneratingOpen(false);
+        setTbStatus('completed');
+        setTbCompletedVideo(persisted);
+        setTbCompletedUrl(videoUrl);
+        showToast(`Timed Burst saved (${frames.length}f → ${filename})`);
+      } catch (err) {
+        if (err instanceof TimedBurstCancelledError) {
+          setTbGeneratingOpen(false);
+          setTbStatus('paused');
+          setTbStopDialogOpen(true);
+          showToast('Video generation cancelled — frames kept safely');
+          return;
+        }
+        setTbStatus('error');
+        setTbEncodeError(err instanceof Error ? err.message : 'Unable to generate Timed Burst video.');
+      }
+    },
+    [addCapture, clearTimedBurstTimers, releaseTimedBurstWakeLock, showToast]
+  );
+
+  const captureSingleTimedBurstFrame = useCallback(
+    async (session: TimedBurstSession, targetMs: number, actualMs: number) => {
+      if (tbCapturingFrameRef.current) return;
+      const capCanvas = captureCanvasRef.current;
+      if (!capCanvas) return;
+      tbCapturingFrameRef.current = true;
+      setTbStatus('saving');
+      try {
+        const eng = engineRef.current;
+        const cfg = session.config;
+        const useFlash =
+          cfg.flashBehavior === 'on' || (cfg.flashBehavior === 'auto' && eng.avgSceneLum < 92);
+
+        if (useFlash && eng.inputType === 'webcam' && eng.hardwareTorch.supported) {
+          void setTrackTorch(true);
+        }
+
+        renderCleanExportFrame(capCanvas, useFlash, eng.facingMode === 'user');
+
+        if (useFlash) {
+          if (eng.facingMode === 'user') {
+            setRetinaFlashActive(true);
+            setTimeout(() => setRetinaFlashActive(false), 120);
+          } else {
+            setFlashActive(true);
+            setTimeout(() => setFlashActive(false), 85);
+          }
+          if (eng.inputType === 'webcam' && eng.hardwareTorch.supported) {
+            setTimeout(() => void setTrackTorch(false), 120);
+          }
+        }
+
+        if (cfg.captureSound) {
+          playBeep(1080, 0.05, 0.06);
+        }
+
+        const blob = await new Promise<Blob | null>((resolve) =>
+          capCanvas.toBlob(resolve, 'image/jpeg', 0.92)
+        );
+        if (!blob) throw new Error('Failed to encode burst frame');
+
+        const nextIndex = session.capturedCount + 1;
+        const driftMs = actualMs - targetMs;
+        await saveBurstFrame({
+          key: buildFrameStorageKey(session.id, nextIndex),
+          sessionId: session.id,
+          index: nextIndex,
+          filename: buildFrameFilename(nextIndex),
+          blob,
+          mimeType: blob.type || 'image/jpeg',
+          width: capCanvas.width,
+          height: capCanvas.height,
+          timestampMs: Date.now(),
+          monotonicMs: actualMs,
+          targetMs,
+          driftMs,
+        });
+
+        session.capturedCount = nextIndex;
+        session.frameTimestamps.push(Date.now());
+        session.width = capCanvas.width;
+        session.height = capCanvas.height;
+        session.activeElapsedMs = tbBaseElapsedMsRef.current + (actualMs - tbSegmentStartMsRef.current);
+        session.status = 'capturing';
+        await saveSessionRecord({ ...session });
+
+        tbSegmentFramesRef.current += 1;
+        setTbCapturedCount(nextIndex);
+        setTbElapsedSec(Math.round(session.activeElapsedMs / 1000));
+
+        if (!cfg.unlimited && nextIndex >= cfg.frameCount) {
+          void generateTimedBurstVideo(session);
+        } else if (tbStatusRef.current !== 'paused' && tbStatusRef.current !== 'generating') {
+          setTbStatus('capturing');
+        }
+      } catch (err) {
+        clearTimedBurstTimers();
+        releaseTimedBurstWakeLock();
+        session.status = 'error';
+        session.errorMessage = err instanceof Error ? err.message : 'Frame capture failed';
+        await saveSessionRecord({ ...session }).catch(() => {});
+        setTbStatus('error');
+        showToast(session.errorMessage || 'Timed Burst frame error');
+      } finally {
+        tbCapturingFrameRef.current = false;
+      }
+    },
+    [
+      clearTimedBurstTimers,
+      generateTimedBurstVideo,
+      playBeep,
+      releaseTimedBurstWakeLock,
+      renderCleanExportFrame,
+      setTrackTorch,
+      showToast,
+    ]
+  );
+
+  const runTimedBurstSegmentTicker = useCallback(
+    (session: TimedBurstSession, captureImmediately: boolean) => {
+      clearTimedBurstTimers();
+      void acquireTimedBurstWakeLock();
+      const intervalMs = Math.max(1000, session.config.intervalSec * 1000);
+      const startNow = performance.now();
+      tbSegmentStartMsRef.current = startNow;
+      tbSegmentFramesRef.current = 0;
+      tbBaseElapsedMsRef.current = session.activeElapsedMs || 0;
+      session.status = 'capturing';
+      setTbStatus('capturing');
+
+      if (captureImmediately) {
+        void captureSingleTimedBurstFrame(session, startNow, startNow);
+      }
+
+      tbTickerRef.current = setInterval(() => {
+        const s = tbSessionRef.current;
+        if (!s || tbStatusRef.current === 'paused' || tbStatusRef.current === 'generating') return;
+        const nowMs = performance.now();
+        const framesDone = Math.max(1, tbSegmentFramesRef.current);
+        const nextTargetMs = computeSegmentFrameTargetMs(tbSegmentStartMsRef.current, framesDone, intervalMs);
+        const remSec = Math.max(0, (nextTargetMs - nowMs) / 1000);
+        setTbNextFrameInSec(remSec);
+        const elapsedMs = tbBaseElapsedMsRef.current + (nowMs - tbSegmentStartMsRef.current);
+        setTbElapsedSec(Math.floor(elapsedMs / 1000));
+
+        if (nowMs >= nextTargetMs - 18 && !tbCapturingFrameRef.current) {
+          void captureSingleTimedBurstFrame(s, nextTargetMs, nowMs);
+        }
+      }, 100);
+    },
+    [acquireTimedBurstWakeLock, captureSingleTimedBurstFrame, clearTimedBurstTimers]
+  );
+
+  const startTimedBurstCapture = useCallback(
+    async (resumeSession?: TimedBurstSession | null) => {
+      const cfg = resumeSession ? resumeSession.config : tbConfigRef.current;
+      const out = outCanvasRef.current;
+      const w = out?.width || 640;
+      const h = out?.height || 800;
+
+      const session: TimedBurstSession = resumeSession
+        ? { ...resumeSession, status: 'preparing', errorMessage: null }
+        : {
+            id: `tb_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+            createdAt: Date.now(),
+            startedAt: Date.now(),
+            completedAt: null,
+            config: { ...cfg },
+            status: 'preparing',
+            capturedCount: 0,
+            frameTimestamps: [],
+            width: w,
+            height: h,
+            facingMode: engineRef.current.facingMode,
+            filmMode: engineRef.current.mode,
+            errorMessage: null,
+            activeElapsedMs: 0,
+          };
+
+      tbSessionRef.current = session;
+      setTbSettingsOpen(false);
+      setTbStopDialogOpen(false);
+      setTbRecoverSession(null);
+      setTbCompletedVideo(null);
+      setTbCompletedUrl(null);
+      setTbCapturedCount(session.capturedCount);
+      setTbTargetFrames(cfg.unlimited ? null : cfg.frameCount);
+      setTbElapsedSec(Math.floor((session.activeElapsedMs || 0) / 1000));
+      setTbNextFrameInSec(resumeSession ? cfg.intervalSec : 0);
+      await saveSessionRecord({ ...session }).catch(() => {});
+
+      const launchTicker = () => {
+        runTimedBurstSegmentTicker(session, !resumeSession);
+      };
+
+      const timerSec = !resumeSession ? pro.timerSec : 0;
+      if (timerSec > 0) {
+        let rem = Math.max(1, Math.round(timerSec));
+        session.status = 'countdown';
+        setTbStatus('countdown');
+        setTbCountdown(rem);
+        playBeep(740, 0.07, 0.07);
+        tbCountdownRef.current = setInterval(() => {
+          rem -= 1;
+          if (rem > 0) {
+            setTbCountdown(rem);
+            playBeep(rem === 1 ? 980 : 740, 0.07, 0.07);
+          } else {
+            if (tbCountdownRef.current) {
+              clearInterval(tbCountdownRef.current);
+              tbCountdownRef.current = null;
+            }
+            setTbCountdown(null);
+            launchTicker();
+          }
+        }, 1000);
+      } else {
+        launchTicker();
+      }
+    },
+    [playBeep, pro.timerSec, runTimedBurstSegmentTicker]
+  );
+
+  const pauseTimedBurstCapture = useCallback(() => {
+    const s = tbSessionRef.current;
+    if (!s) return;
+    clearTimedBurstTimers();
+    releaseTimedBurstWakeLock();
+    const nowMs = performance.now();
+    if (tbSegmentStartMsRef.current > 0) {
+      s.activeElapsedMs = tbBaseElapsedMsRef.current + (nowMs - tbSegmentStartMsRef.current);
+    }
+    s.status = 'paused';
+    setTbStatus('paused');
+    void saveSessionRecord({ ...s }).catch(() => {});
+  }, [clearTimedBurstTimers, releaseTimedBurstWakeLock]);
+
+  const resumeTimedBurstCapture = useCallback(() => {
+    const s = tbSessionRef.current;
+    if (!s) return;
+    setTbStopDialogOpen(false);
+    runTimedBurstSegmentTicker(s, false);
+  }, [runTimedBurstSegmentTicker]);
+
+  const discardTimedBurstSession = useCallback(
+    async (sessionOverride?: TimedBurstSession | null) => {
+      const target = sessionOverride || tbSessionRef.current || tbEncodeSessionRef.current;
+      clearTimedBurstTimers();
+      releaseTimedBurstWakeLock();
+      tbSessionRef.current = null;
+      tbEncodeSessionRef.current = null;
+      setTbStatus('idle');
+      setTbStopDialogOpen(false);
+      setTbGeneratingOpen(false);
+      setTbRecoverSession(null);
+      setTbCapturedCount(0);
+      setTbElapsedSec(0);
+      if (target) {
+        await deleteSessionFramesAndSession(target.id).catch(() => {});
+      }
+      showToast('Timed Burst session discarded');
+    },
+    [clearTimedBurstTimers, releaseTimedBurstWakeLock, showToast]
+  );
+
+  // Restore persisted Timed Burst videos & check interrupted sessions on mount
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      try {
+        const persistedVideos = await listPersistedTimedBurstVideos();
+        if (!active) return;
+        if (persistedVideos.length > 0) {
+          const restoredItems: CaptureItem[] = persistedVideos.map((v) => {
+            const url = URL.createObjectURL(v.blob);
+            blobUrlsRef.current.add(url);
+            return {
+              id: v.createdAt,
+              timestamp: new Date(v.createdAt).toLocaleTimeString(),
+              kind: 'video',
+              primaryUrl: url,
+              frames: [],
+              isMotion: false,
+              filmCode: v.filmCode || 'TB',
+              videoModeTag: 'TIMED BURST',
+              album: 'timed_burst',
+              mimeType: v.mimeType,
+              downloadFilename: v.filename,
+              timedBurstMeta: {
+                sessionId: v.sessionId,
+                persistedVideoId: v.id,
+                totalFrames: v.totalFrames,
+                intervalSec: v.intervalSec,
+                playbackFps: v.playbackFps,
+                actualCaptureDurationSec: v.actualCaptureDurationSec,
+                videoDurationSec: v.videoDurationSec,
+                width: v.width,
+                height: v.height,
+                fileSizeBytes: v.sizeBytes,
+                encoderMethod: v.encoderMethod,
+              },
+            };
+          });
+          setCaptures((prev) => {
+            const seen = new Set(prev.map((c) => c.timedBurstMeta?.persistedVideoId).filter(Boolean));
+            const merged = [
+              ...restoredItems.filter((item) => !seen.has(item.timedBurstMeta?.persistedVideoId)),
+              ...prev,
+            ];
+            return merged.slice(0, 20);
+          });
+        }
+
+        const recoverable = await listRecoverableSessions();
+        if (active && recoverable.length > 0) {
+          setTbRecoverSession(recoverable[0]);
+        }
+      } catch {
+        // IndexedDB unavailable in restricted contexts
+      }
+    })();
+    return () => {
+      active = false;
+      clearTimedBurstTimers();
+      releaseTimedBurstWakeLock();
+    };
+  }, [clearTimedBurstTimers, releaseTimedBurstWakeLock]);
 
   const handleShutterAction = useCallback(() => {
     const eng = engineRef.current;
     if (captureKind === 'video') {
       if (isRecording) stopVideoRecording();
       else void startVideoRecording();
+      return;
+    }
+
+    if (eng.dialMode === 'timed_burst') {
+      if (
+        tbStatusRef.current === 'capturing' ||
+        tbStatusRef.current === 'saving' ||
+        tbStatusRef.current === 'preparing' ||
+        tbStatusRef.current === 'paused'
+      ) {
+        pauseTimedBurstCapture();
+        setTbStopDialogOpen(true);
+      } else if (tbStatusRef.current === 'countdown') {
+        clearTimedBurstTimers();
+        if (tbSessionRef.current) {
+          void deleteSessionFramesAndSession(tbSessionRef.current.id).catch(() => {});
+          tbSessionRef.current = null;
+        }
+        setTbStatus('idle');
+      } else {
+        void startTimedBurstCapture(null);
+      }
       return;
     }
 
@@ -1596,14 +2663,17 @@ export default function App() {
   }, [
     buildCurrentExposureMeta,
     captureKind,
+    clearTimedBurstTimers,
     executeImmediateShutterCapture,
     finalizeLongExposure,
     finishPanorama,
     isRecording,
+    pauseTimedBurstCapture,
     playBeep,
     pro.timerSec,
     startLongExposure,
     startPanorama,
+    startTimedBurstCapture,
     startVideoRecording,
     stopVideoRecording,
   ]);
@@ -1632,6 +2702,7 @@ export default function App() {
           engineRef.current.exposureCaps = imgCaps;
           setExposureCaps(imgCaps);
           hwExposureAppliedUsRef.current = null;
+          setExposureStatus({ error: null, hardwareAppliedEv: null, hardwareMode: null });
           const pupils = detectPupils(sc);
           engineRef.current.eyes.lx = pupils.lx;
           engineRef.current.eyes.ly = pupils.ly;
@@ -1663,6 +2734,7 @@ export default function App() {
     fxCanvasRef.current = document.createElement('canvas');
     effCanvasRef.current = document.createElement('canvas');
     captureCanvasRef.current = document.createElement('canvas');
+    recCanvasRef.current = document.createElement('canvas');
     thumbCanvasRef.current = document.createElement('canvas');
 
     const vid = document.createElement('video');
@@ -1705,6 +2777,11 @@ export default function App() {
     engineRef.current.eyes.rx = pupils.rx;
     engineRef.current.eyes.ry = pupils.ry;
     syncCanvasDimensions();
+
+    if (!hasRequestedInitialCamRef.current) {
+      hasRequestedInitialCamRef.current = true;
+      void startLiveWebcam('user');
+    }
 
     const onResize = () => syncCanvasDimensions();
     window.addEventListener('resize', onResize);
@@ -1757,12 +2834,6 @@ export default function App() {
             }
 
             const fc = eng.focusCrop;
-            const isCenteredAnchor = Math.hypot(fc.anchorX - 0.5, fc.anchorY - 0.5) <= 0.08;
-            const hwCovered =
-              eng.inputType === 'webcam' && eng.hardwareZoom.supported && isCenteredAnchor
-                ? Math.min(eng.pro.zoom, eng.hardwareZoom.max)
-                : 1.0;
-            const digitalZoom = Math.max(1.0, eng.pro.zoom / hwCovered);
             let baseCropW = sw;
             let baseCropH = sh;
             if (sourceAspect > targetAspect) {
@@ -1772,13 +2843,90 @@ export default function App() {
             }
             const baseCropX = (sw - baseCropW) * 0.5;
             const baseCropY = (sh - baseCropH) * 0.5;
-            const cropW = baseCropW / digitalZoom;
-            const cropH = baseCropH / digitalZoom;
-            const anchorPxX = baseCropX + fc.anchorX * baseCropW;
-            const anchorPxY = baseCropY + fc.anchorY * baseCropH;
-            const cropX = Math.max(baseCropX, Math.min(baseCropX + baseCropW - cropW, anchorPxX - cropW * 0.5));
-            const cropY = Math.max(baseCropY, Math.min(baseCropY + baseCropH - cropH, anchorPxY - cropH * 0.5));
+
+            const ft = faceTrackRef.current;
+            const mp = mpTrackersRef.current;
+            const vidEl = webcamVideoRef.current;
+            const isWebcamReady = eng.inputType === 'webcam' && vidEl && vidEl.readyState >= 2 && vidEl.videoWidth > 0;
+
+            // Live face tracking + subject lock + pinch-to-zoom on raw webcam frames (~30fps frame-counter eq.)
+            if (isWebcamReady && vidEl) {
+              ft.vcam.setFrameSize(sw, sh);
+              const hasNewVideoFrame = vidEl.currentTime !== ft.lastVideoTime;
+              const detNow = performance.now();
+              if (hasNewVideoFrame && detNow - ft.lastDetectAt >= 28 && mp && mp.status === 'ready') {
+                ft.lastVideoTime = vidEl.currentTime;
+                ft.lastDetectAt = detNow;
+
+                const dets = mp.detectFaces(vidEl, ft.lock.active ? ft.lock.box : null, detNow);
+                ft.tracks = ft.tracker.update(dets);
+                ft.lock.update(ft.tracks);
+
+                // Run hand detection strictly while a face is locked
+                ft.hand = ft.lock.active ? mp.detectHandPixels(vidEl, detNow) : null;
+                const pinchFactor = ft.pinch.update(ft.hand);
+                if (pinchFactor !== 1.0) {
+                  ft.vcam.adjust(pinchFactor);
+                }
+                if (!ft.lock.active) {
+                  ft.vcam.user = 1.0;
+                }
+              } else if (!ft.lock.active) {
+                ft.hand = null;
+                ft.pinch.reset();
+                ft.vcam.user = 1.0;
+              }
+
+              const following = ft.autoFrame && ft.lock.active && ft.lock.lost <= ft.holdFrames;
+              const dtSec = clamp(dt / 1000, 0.001, 0.1);
+              ft.vcam.update(following ? ft.lock.box : null, dtSec);
+            }
+
+            if (now - ft.lastHudSyncAt >= 100) {
+              ft.lastHudSyncAt = now;
+              syncTrackingHudNow();
+            }
+
+            const vcamOwnsCrop =
+              isWebcamReady &&
+              ((ft.autoFrame && ft.lock.active) ||
+                ft.vcam.zoom > 1.005 ||
+                Math.abs(ft.vcam.cx.vel) > 0.5 ||
+                Math.abs(ft.vcam.cy.vel) > 0.5);
+
             const isMirrored = eng.inputType === 'webcam' && eng.facingMode === 'user';
+            let cropW: number;
+            let cropH: number;
+            let cropX: number;
+            let cropY: number;
+
+            if (vcamOwnsCrop) {
+              const vc = ft.vcam.cropFloat();
+              const vcAspect = vc.w / Math.max(1, vc.h);
+              if (vcAspect > targetAspect) {
+                cropH = vc.h;
+                cropW = cropH * targetAspect;
+              } else {
+                cropW = vc.w;
+                cropH = cropW / targetAspect;
+              }
+              cropX = clamp(vc.x + (vc.w - cropW) * 0.5, 0, Math.max(0, sw - cropW));
+              cropY = clamp(vc.y + (vc.h - cropH) * 0.5, 0, Math.max(0, sh - cropH));
+            } else {
+              const activeZoom = eng.pro.zoom;
+              const isCenteredAnchor = Math.hypot(fc.anchorX - 0.5, fc.anchorY - 0.5) <= 0.08;
+              const hwCovered =
+                eng.inputType === 'webcam' && eng.hardwareZoom.supported && isCenteredAnchor
+                  ? Math.min(activeZoom, eng.hardwareZoom.max)
+                  : 1.0;
+              const digitalZoom = Math.max(1.0, activeZoom / hwCovered);
+              cropW = baseCropW / digitalZoom;
+              cropH = baseCropH / digitalZoom;
+              const anchorPxX = baseCropX + fc.anchorX * baseCropW;
+              const anchorPxY = baseCropY + fc.anchorY * baseCropH;
+              cropX = Math.max(baseCropX, Math.min(baseCropX + baseCropW - cropW, anchorPxX - cropW * 0.5));
+              cropY = Math.max(baseCropY, Math.min(baseCropY + baseCropH - cropH, anchorPxY - cropH * 0.5));
+            }
 
             fc.lastCropX = cropX;
             fc.lastCropY = cropY;
@@ -1790,8 +2938,15 @@ export default function App() {
             fc.lastBaseH = baseCropH;
             fc.lastMirrored = isMirrored;
 
-            const focusPxX = baseCropX + fc.sourceX * baseCropW;
-            const focusPxY = baseCropY + fc.sourceY * baseCropH;
+            let focusPxX = baseCropX + fc.sourceX * baseCropW;
+            let focusPxY = baseCropY + fc.sourceY * baseCropH;
+            if (isWebcamReady && ft.lock.active && ft.lock.box) {
+              const [lcx, lcy] = center(ft.lock.box);
+              focusPxX = lcx;
+              focusPxY = lcy;
+              fc.sourceX = clamp((lcx - baseCropX) / Math.max(1, baseCropW), 0.02, 0.98);
+              fc.sourceY = clamp((lcy - baseCropY) / Math.max(1, baseCropH), 0.02, 0.98);
+            }
             const projX = (focusPxX - cropX) / Math.max(1, cropW);
             const projY = (focusPxY - cropY) / Math.max(1, cropH);
             const effFocus = {
@@ -1800,13 +2955,13 @@ export default function App() {
             };
             fc.effectiveFocus = effFocus;
 
-            if (eng.inputType === 'webcam' && webcamVideoRef.current && webcamVideoRef.current.readyState >= 2) {
+            if (isWebcamReady && vidEl) {
               fxCtx.save();
               if (isMirrored) {
                 fxCtx.translate(workW, 0);
                 fxCtx.scale(-1, 1);
               }
-              fxCtx.drawImage(webcamVideoRef.current, cropX, cropY, cropW, cropH, 0, 0, workW, workH);
+              fxCtx.drawImage(vidEl, cropX, cropY, cropW, cropH, 0, 0, workW, workH);
               fxCtx.restore();
             } else {
               fxCtx.drawImage(srcC, cropX, cropY, cropW, cropH, 0, 0, workW, workH);
@@ -2078,6 +3233,36 @@ export default function App() {
             applyPostOverlaysAndCinemaFx(outCtx, out, w, h, now, eng.fx, effPro);
             outCtx.restore();
 
+            // Write clean graded video frame (strictly pre-viewfinder/tracking markers) for Video/Slo-Mo/Time-Lapse recording
+            if (eng.isRecording && recCanvasRef.current) {
+              const recC = recCanvasRef.current;
+              if (recC.width !== w || recC.height !== h) {
+                recC.width = w;
+                recC.height = h;
+              }
+              const recCtx = recC.getContext('2d', { alpha: false });
+              if (recCtx) {
+                recCtx.drawImage(out, 0, 0);
+                if (effPro.burnGuides) {
+                  const activeCamEv =
+                    eng.inputType === 'webcam' && eng.exposureCaps.exposureCompensationSupported
+                      ? eng.cameraEv
+                      : 0;
+                  renderAnalogViewfinderAndGuides(
+                    recCtx,
+                    w,
+                    h,
+                    now,
+                    effPro,
+                    activeCamEv + eng.light.exposure + shiftMeta.meterShift,
+                    eng.avgSceneLum,
+                    true,
+                    true
+                  );
+                }
+              }
+            }
+
             // Feed clean graded canvas (pre-guides) to active Panorama stitcher
             if (panoStitcherRef.current.active && now - panoLastFeedRef.current >= 85) {
               panoLastFeedRef.current = now;
@@ -2133,13 +3318,17 @@ export default function App() {
             }
 
             // Render Viewfinder + IRE False Colour + Grids (live viewport only)
+            const activeCamEvHud =
+              eng.inputType === 'webcam' && eng.exposureCaps.exposureCompensationSupported
+                ? eng.cameraEv
+                : 0;
             renderAnalogViewfinderAndGuides(
               outCtx,
               w,
               h,
               now,
               effPro,
-              eng.light.exposure + shiftMeta.meterShift,
+              activeCamEvHud + eng.light.exposure + shiftMeta.meterShift,
               eng.avgSceneLum,
               eng.isRecording,
               false
@@ -2190,6 +3379,89 @@ export default function App() {
                 eng.matrix.activeType = 'idle';
               }
             }
+
+            // Viewfinder-only Tracking Debug Overlay (never captured into Video / Still / Panorama)
+            if (ft.debugOverlay && isWebcamReady) {
+              const mapRawX = (rx: number) => {
+                const u = (rx - cropX) / Math.max(1, cropW);
+                return (isMirrored ? 1 - u : u) * w;
+              };
+              const mapRawY = (ry: number) => ((ry - cropY) / Math.max(1, cropH)) * h;
+
+              outCtx.save();
+              for (const t of ft.tracks) {
+                const isLocked = ft.lock.active && t.id === ft.lock.id;
+                const pxA = mapRawX(t.box[0]);
+                const pxB = mapRawX(t.box[2]);
+                const x1 = Math.min(pxA, pxB);
+                const y1 = mapRawY(t.box[1]);
+                const bw = Math.abs(pxB - pxA);
+                const bh = Math.max(4, mapRawY(t.box[3]) - y1);
+
+                outCtx.strokeStyle = isLocked ? '#4ade80' : '#d4d4d8';
+                outCtx.lineWidth = isLocked ? 2.5 : 1.25;
+                outCtx.strokeRect(x1, y1, bw, bh);
+
+                const tag = isLocked ? `#${t.id} LOCKED` : `#${t.id}`;
+                outCtx.font = '600 11px "IBM Plex Mono", monospace';
+                const tw = outCtx.measureText(tag).width + 8;
+                const tyTag = Math.max(16, y1 - 4);
+                outCtx.fillStyle = 'rgba(0, 0, 0, 0.78)';
+                outCtx.fillRect(x1, tyTag - 13, tw, 15);
+                outCtx.fillStyle = isLocked ? '#4ade80' : '#e4e4e7';
+                outCtx.fillText(tag, x1 + 4, tyTag - 2);
+              }
+
+              if (ft.lock.active && ft.lock.lost > 0 && ft.lock.box) {
+                const pxA = mapRawX(ft.lock.box[0]);
+                const pxB = mapRawX(ft.lock.box[2]);
+                const x1 = Math.min(pxA, pxB);
+                const y1 = mapRawY(ft.lock.box[1]);
+                outCtx.save();
+                outCtx.setLineDash([4, 4]);
+                outCtx.strokeStyle = '#facc15';
+                outCtx.lineWidth = 1.5;
+                outCtx.strokeRect(x1, y1, Math.abs(pxB - pxA), Math.max(4, mapRawY(ft.lock.box[3]) - y1));
+                outCtx.restore();
+              }
+
+              if (ft.hand && ft.hand.length >= 21) {
+                const handColor = ft.pinch.engaged ? '#22d3ee' : '#e4e4e7';
+                const pts = ft.hand.map((pt) => [mapRawX(pt[0]), mapRawY(pt[1])] as const);
+                outCtx.strokeStyle = handColor;
+                outCtx.lineWidth = 2;
+                outCtx.beginPath();
+                outCtx.moveTo(pts[4][0], pts[4][1]);
+                outCtx.lineTo(pts[8][0], pts[8][1]);
+                outCtx.stroke();
+
+                for (let idx = 0; idx < pts.length; idx++) {
+                  const [hx, hy] = pts[idx];
+                  outCtx.fillStyle = idx === 4 || idx === 8 ? '#facc15' : handColor;
+                  outCtx.beginPath();
+                  outCtx.arc(hx, hy, idx === 4 || idx === 8 ? 4 : 2.5, 0, Math.PI * 2);
+                  outCtx.fill();
+                }
+              }
+
+              const zoomNow = (vcamOwnsCrop ? ft.vcam.zoom : eng.pro.zoom).toFixed(2);
+              const stateText = ft.lock.active
+                ? ft.lock.lost > 0
+                  ? `SEARCHING (${ft.lock.lost})`
+                  : `LOCKED #${ft.lock.id}`
+                : `FACES ${ft.tracks.length}`;
+              const pinchTag = ft.pinch.engaged ? ' | PINCH' : ft.hand ? ' | HAND' : '';
+              const hudText = `${stateText} | ZOOM ${zoomNow}x | ${eng.lastFps} FPS | AUTO ${
+                ft.autoFrame ? 'ON' : 'OFF'
+              }${pinchTag}`;
+              outCtx.font = '600 11px "IBM Plex Mono", monospace';
+              const hw = outCtx.measureText(hudText).width + 14;
+              outCtx.fillStyle = 'rgba(0, 0, 0, 0.78)';
+              outCtx.fillRect(8, 8, hw, 20);
+              outCtx.fillStyle = '#22d3ee';
+              outCtx.fillText(hudText, 15, 21);
+              outCtx.restore();
+            }
           }
         }
       } catch (err) {
@@ -2224,15 +3496,26 @@ export default function App() {
         URL.revokeObjectURL(u);
       }
       blobUrlsRef.current.clear();
+      mpTrackersRef.current?.dispose();
       stopLiveWebcam(true);
     };
-  }, [executeImmediateShutterCapture, getSourceDims, getTargetAspect, stopLiveWebcam, syncCanvasDimensions, updatePanoPreviewUi]);
+  }, [
+    executeImmediateShutterCapture,
+    getSourceDims,
+    getTargetAspect,
+    startLiveWebcam,
+    stopLiveWebcam,
+    syncCanvasDimensions,
+    syncTrackingHudNow,
+    updatePanoPreviewUi,
+  ]);
 
   // Keyboard shortcuts
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName || '';
       if (['INPUT', 'SELECT', 'TEXTAREA'].includes(tag)) return;
+      const keyLower = e.key.toLowerCase();
       if (e.code === 'Space') {
         e.preventDefault();
         handleShutterAction();
@@ -2241,15 +3524,39 @@ export default function App() {
         const delta = e.key === '[' ? -1 : 1;
         const next = FILTER_CATALOG[(idx + delta + FILTER_CATALOG.length) % FILTER_CATALOG.length];
         selectFilmMode(next.id);
-      } else if (e.key.toLowerCase() === 'g') {
+      } else if (keyLower === 'g') {
         setPro((p) => ({ ...p, gridThirds: !p.gridThirds }));
-      } else if (e.key.toLowerCase() === 'i') {
+      } else if (keyLower === 'i') {
         setPro((p) => ({ ...p, falseColor: !p.falseColor }));
+      } else if (keyLower === 'c') {
+        unlockTrackedSubject();
+      } else if (keyLower === 'l') {
+        lockLargestSubject();
+      } else if (keyLower === 'a') {
+        toggleAutoFrameMode();
+      } else if (e.key === '=' || e.key === '+') {
+        adjustVirtualZoomStep(1.15);
+      } else if (e.key === '-' || e.key === '_') {
+        adjustVirtualZoomStep(1 / 1.15);
+      } else if (e.key === '0') {
+        resetVirtualZoom();
+      } else if (keyLower === 'h') {
+        toggleDebugOverlayMode();
       }
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [handleShutterAction, mode, showToast]);
+  }, [
+    adjustVirtualZoomStep,
+    handleShutterAction,
+    lockLargestSubject,
+    mode,
+    resetVirtualZoom,
+    showToast,
+    toggleAutoFrameMode,
+    toggleDebugOverlayMode,
+    unlockTrackedSubject,
+  ]);
 
   // Continuous smooth ISO grain mapping
   const handleChangeIso = (iso: number) => {
@@ -2264,6 +3571,21 @@ export default function App() {
     if (isRecording) stopVideoRecording();
     if (engineRef.current.computational.leActive) cancelLongExposure();
     if (panoStitcherRef.current.active) cancelPanorama();
+    if (
+      dialMode === 'timed_burst' &&
+      tbStatusRef.current !== 'idle' &&
+      tbStatusRef.current !== 'completed' &&
+      tbStatusRef.current !== 'error'
+    ) {
+      if (tbStatusRef.current === 'countdown') {
+        clearTimedBurstTimers();
+        setTbStatus('idle');
+      } else if (tbSessionRef.current) {
+        pauseTimedBurstCapture();
+        setTbStopDialogOpen(true);
+        return;
+      }
+    }
 
     setDialMode(nextDial);
     if (nextDial === 'video' || nextDial === 'slomo' || nextDial === 'timelapse') {
@@ -2276,14 +3598,31 @@ export default function App() {
           ? `Slo-Mo Mode (${pro.cinemaVideo.slomoSpeed}×)`
           : `Pro Video (${pro.cinemaVideo.fps}fps · ${pro.cinemaVideo.shutterAngle}°)`
       );
+    } else if (nextDial === 'timed_burst') {
+      setCaptureKind('photo');
+      if (isLiveCam && (getEffectiveEvRange(engineRef.current.exposureCaps).supported || aeLockedRef.current)) {
+        scheduleHardwareExposureApply(cameraEvRef.current, aeLockedRef.current);
+      }
+      showToast(
+        `Timed Burst (${tbConfig.intervalSec}s · ${tbConfig.unlimited ? 'Unlimited' : `${tbConfig.frameCount}f`} · ${tbConfig.playbackFps}fps)`
+      );
     } else if (nextDial === 'motion_photo') {
       setCaptureKind('photo');
+      if (isLiveCam && (getEffectiveEvRange(engineRef.current.exposureCaps).supported || aeLockedRef.current)) {
+        scheduleHardwareExposureApply(cameraEvRef.current, aeLockedRef.current);
+      }
       showToast('Motion Photo On');
     } else if (nextDial === 'pano') {
       setCaptureKind('photo');
+      if (isLiveCam && (getEffectiveEvRange(engineRef.current.exposureCaps).supported || aeLockedRef.current)) {
+        scheduleHardwareExposureApply(cameraEvRef.current, aeLockedRef.current);
+      }
       showToast('Panorama Mode');
     } else {
       setCaptureKind('photo');
+      if (isLiveCam && (getEffectiveEvRange(engineRef.current.exposureCaps).supported || aeLockedRef.current)) {
+        scheduleHardwareExposureApply(cameraEvRef.current, aeLockedRef.current);
+      }
       showToast('Photo Mode');
     }
   };
@@ -2647,14 +3986,19 @@ export default function App() {
         focusPoint: { x: fx, y: fy },
         tiltShift: { ...p.tiltShift, x: Math.round(fx * 100), y: Math.round(fy * 100) },
       }));
-      showToast('Focus & exposure calibrated');
+      if (isLiveCam && exposureCaps.exposureCompensationSupported) {
+        scheduleHardwareExposureApply(cameraEvRef.current, aeLockedRef.current);
+        showToast('Focus & AE calibrated');
+      } else {
+        showToast('Subject focus calibrated');
+      }
     }
   };
 
   const revealFocusHud = () => {
     setFocusHudVisible(true);
     if (focusHudTimerRef.current) clearTimeout(focusHudTimerRef.current);
-    focusHudTimerRef.current = setTimeout(() => setFocusHudVisible(false), 3200);
+    focusHudTimerRef.current = setTimeout(() => setFocusHudVisible(false), 5500);
   };
 
   const activeBottomPanel = filterCarouselOpen ? 'filters' : activeDrawer;
@@ -2684,7 +4028,13 @@ export default function App() {
         flashMode={flashMode}
         hdrEnabled={hdrEnabled}
         timerSec={pro.timerSec}
+        autoFrameEnabled={autoFrameEnabled}
+        subjectLocked={trackingHud.locked}
+        debugOverlay={debugOverlay}
         onCycleFlash={cycleFlashMode}
+        onToggleAutoFrame={toggleAutoFrameMode}
+        onUnlockSubject={unlockTrackedSubject}
+        onToggleDebug={toggleDebugOverlayMode}
         onToggleHdr={toggleHdrMode}
         onCycleTimer={cycleTimerMode}
         onUploadClick={() => fileInputRef.current?.click()}
@@ -2947,16 +4297,33 @@ export default function App() {
         {/* Live Viewfinder Canvas (Unobstructed, Clean) */}
         <canvas
           ref={outCanvasRef}
+          onContextMenu={(e) => {
+            if (faceTrackRef.current.lock.active) {
+              e.preventDefault();
+              unlockTrackedSubject();
+            }
+          }}
           onClick={(e) => {
             const rect = e.currentTarget.getBoundingClientRect();
             if (rect.width <= 0 || rect.height <= 0) return;
-            const nx = Math.max(0.04, Math.min(0.96, (e.clientX - rect.left) / rect.width));
-            const ny = Math.max(0.04, Math.min(0.96, (e.clientY - rect.top) / rect.height));
+            const nx = Math.max(0.01, Math.min(0.99, (e.clientX - rect.left) / rect.width));
+            const ny = Math.max(0.01, Math.min(0.99, (e.clientY - rect.top) / rect.height));
             const fc = engineRef.current.focusCrop;
             const dispU = fc.lastMirrored ? 1 - nx : nx;
             const dispV = ny;
             const px = fc.lastCropX + dispU * fc.lastCropW;
             const py = fc.lastCropY + dispV * fc.lastCropH;
+
+            const ft = faceTrackRef.current;
+            if (engineRef.current.inputType === 'webcam' && ft.tracks.length > 0) {
+              if (ft.lock.lockAt(ft.tracks, px, py)) {
+                syncTrackingHudNow();
+                showToast(`Locked on #${ft.lock.id}`);
+              } else {
+                showToast('No face there — tap a face or body');
+              }
+            }
+
             const srcU = Math.max(0.02, Math.min(0.98, (px - fc.lastBaseX) / Math.max(1, fc.lastBaseW)));
             const srcV = Math.max(0.02, Math.min(0.98, (py - fc.lastBaseY) / Math.max(1, fc.lastBaseH)));
             fc.sourceX = srcU;
@@ -2987,33 +4354,174 @@ export default function App() {
           className="block bg-black cursor-crosshair"
         />
 
-        {/* Ephemeral Inline Exposure Scrubber (appears briefly on tap-to-focus) */}
-        {focusHudVisible && (
-          <div
-            onPointerDown={revealFocusHud}
-            className="mt-1.5 flex items-center gap-2.5 px-3 py-1 rounded-full bg-black/65 backdrop-blur-md z-10 w-52"
-          >
-            <span className="text-[10px] font-mono text-[#facc15] shrink-0">EV</span>
-            <input
-              type="range"
-              min={-3}
-              max={3}
-              step={0.1}
-              value={light.exposure}
-              onChange={(e) => {
-                revealFocusHud();
-                setLight((l) => ({ ...l, exposure: parseFloat(e.target.value) }));
-              }}
-              className="analog-slider flex-1"
-              aria-label="Quick Exposure Compensation"
-            />
-            <span className="text-[10px] font-mono text-zinc-200 tabular-nums w-8 text-right shrink-0">
-              {light.exposure > 0 ? `+${light.exposure.toFixed(1)}` : light.exposure.toFixed(1)}
-            </span>
+        {/* Clear Camera Permission / MediaPipe Model Status Banner */}
+        {(camErrorMsg || modelStatus.error || (isLiveCam && modelStatus.loading) || modelStatus.handWarning) && (
+          <div className="mt-1.5 flex flex-wrap items-center justify-center gap-2 px-3 py-1.5 rounded-lg bg-zinc-950/90 border border-white/15 text-[11px] font-mono text-zinc-200 max-w-[92vw] z-20">
+            {camErrorMsg && (
+              <>
+                <span className="text-[#fca5a5]">{camErrorMsg}</span>
+                <button
+                  type="button"
+                  onClick={() => void startLiveWebcam()}
+                  className="px-2 py-0.5 rounded bg-[#facc15] text-black font-semibold cursor-pointer"
+                >
+                  Retry Camera
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCamErrorMsg(null)}
+                  className="text-zinc-400 hover:text-white px-1 cursor-pointer"
+                  aria-label="Dismiss camera message"
+                >
+                  ×
+                </button>
+              </>
+            )}
+            {modelStatus.loading && isLiveCam && !modelStatus.error && (
+              <span className="text-[#facc15]">Loading face &amp; hand tracking models...</span>
+            )}
+            {modelStatus.error && (
+              <>
+                <span className="text-[#fca5a5]">{modelStatus.error}</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    mpTrackersRef.current?.dispose();
+                    mpTrackersRef.current = null;
+                    void ensureModelsLoaded();
+                  }}
+                  className="px-2 py-0.5 rounded bg-white/15 hover:bg-white/25 text-white font-semibold cursor-pointer"
+                >
+                  Retry Models
+                </button>
+              </>
+            )}
+            {!modelStatus.error && modelStatus.handWarning && (
+              <span className="text-[#fbbf24]">{modelStatus.handWarning}</span>
+            )}
           </div>
         )}
 
-        {/* Minimal Zoom & Shutter Duration Selector Strip near bottom edge of preview */}
+        {/* Quick Hardware Exposure Compensation & AE-Lock Control */}
+        {focusHudVisible && (() => {
+          const evRange = getEffectiveEvRange(exposureCaps);
+          const zeroPct =
+            evRange.supported && evRange.max > evRange.min
+              ? ((0 - evRange.min) / (evRange.max - evRange.min)) * 100
+              : 50;
+          return (
+            <div
+              onPointerDown={revealFocusHud}
+              className="mt-1.5 flex flex-col gap-1.5 px-3 py-2 rounded-xl bg-black/82 backdrop-blur-md border border-white/12 z-10 w-[min(92vw,320px)]"
+            >
+              <div className="flex items-center justify-between gap-2 text-[10px] font-mono">
+                <span className="text-[#facc15] font-semibold">
+                  EV {evRange.supported ? formatEvValue(cameraEv) : aeLocked ? 'AE-L' : 'AUTO'}
+                </span>
+                <div className="flex items-center gap-1.5">
+                  {(Math.abs(cameraEv) >= 0.05 ||
+                    aeLocked ||
+                    pro.longExposure.duration !== 'auto' ||
+                    Math.abs(light.exposure) >= 0.05 ||
+                    exposureStatus.hardwareMode === 'manual') && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        revealFocusHud();
+                        handleResetCameraEv();
+                      }}
+                      className="px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20 text-zinc-200 flex items-center gap-1 cursor-pointer"
+                      title="Restore Normal Auto Exposure (0.0 EV)"
+                    >
+                      <RotateCcw className="w-2.5 h-2.5" />
+                      <span>Auto</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={!isLiveCam || !exposureCaps.exposureLockSupported}
+                    onClick={() => {
+                      revealFocusHud();
+                      handleToggleAeLock();
+                    }}
+                    className={`px-1.5 py-0.5 rounded flex items-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                      aeLocked ? 'bg-[#facc15] text-black font-semibold' : 'bg-white/10 hover:bg-white/20 text-zinc-200'
+                    }`}
+                    title={
+                      exposureCaps.exposureLockSupported
+                        ? aeLocked
+                          ? 'Return to Auto Exposure'
+                          : 'Lock Auto Exposure (AE-L)'
+                        : 'Exposure Lock unsupported on this camera'
+                    }
+                  >
+                    {aeLocked ? <Lock className="w-2.5 h-2.5" /> : <Unlock className="w-2.5 h-2.5" />}
+                    <span>{aeLocked ? 'AE-L' : 'AE'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFocusHudVisible(false)}
+                    className="px-1 text-zinc-400 hover:text-white cursor-pointer"
+                    aria-label="Close Exposure Control"
+                  >
+                    ×
+                  </button>
+                </div>
+              </div>
+
+              {evRange.supported ? (
+                <>
+                  <div className="relative py-0.5">
+                    <div
+                      className="absolute top-1/2 -translate-y-1/2 w-[2px] h-3 bg-white/50 pointer-events-none rounded-full"
+                      style={{ left: `${Math.max(2, Math.min(98, zeroPct))}%` }}
+                      aria-hidden="true"
+                    />
+                    <input
+                      type="range"
+                      min={evRange.min}
+                      max={evRange.max}
+                      step={evRange.step}
+                      value={Math.max(evRange.min, Math.min(evRange.max, cameraEv))}
+                      onChange={(e) => {
+                        revealFocusHud();
+                        handleChangeCameraEv(parseFloat(e.target.value));
+                      }}
+                      className="analog-slider relative z-10 w-full"
+                      aria-label="Quick Camera Exposure Compensation"
+                    />
+                  </div>
+                  <div className="flex items-center justify-between text-[9px] font-mono text-zinc-400 tabular-nums -mt-1">
+                    <span>{evRange.min.toFixed(1)}</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        revealFocusHud();
+                        handleResetCameraEv();
+                      }}
+                      className="text-zinc-200 hover:text-[#facc15] cursor-pointer"
+                    >
+                      0.0 EV
+                    </button>
+                    <span>+{evRange.max.toFixed(1)}</span>
+                  </div>
+                </>
+              ) : (
+                <div className="text-[10px] font-mono text-zinc-400">
+                  {isLiveCam
+                    ? 'Camera/browser does not expose hardware EV compensation.'
+                    : 'Start live camera to use hardware EV control.'}
+                </div>
+              )}
+
+              {exposureStatus.error && (
+                <div className="text-[9px] font-mono text-[#fca5a5]">{exposureStatus.error}</div>
+              )}
+            </div>
+          );
+        })()}
+
+        {/* Minimal Zoom, EV & Shutter Duration Selector Strip near bottom edge of preview */}
         <div ref={hudRef} className="mt-1.5 flex flex-col items-center gap-1 z-10 px-1 max-w-full">
           {shutterStripOpen && captureKind === 'photo' && dialMode !== 'pano' && (() => {
             const curOpt = findShutterOption(pro.longExposure.duration);
@@ -3046,7 +4554,72 @@ export default function App() {
             );
           })()}
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center justify-center gap-1.5">
+            {isLiveCam && (
+              <div className="flex items-center gap-1 px-2 py-0.5 rounded-full bg-black/70 backdrop-blur-sm border border-white/10 text-[10px] font-mono">
+                {trackingHud.locked ? (
+                  <>
+                    <span className="text-[#4ade80] font-semibold whitespace-nowrap">
+                      {trackingHud.lost > 0
+                        ? `SEARCH (${trackingHud.lost})`
+                        : `#${trackingHud.lockId} ${trackingHud.zoom.toFixed(1)}×`}
+                    </span>
+                    {trackingHud.pinchEngaged && (
+                      <span className="text-[#22d3ee] font-semibold">PINCH</span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={unlockTrackedSubject}
+                      className="px-1.5 py-0.5 rounded bg-white/15 hover:bg-white/25 text-white cursor-pointer whitespace-nowrap"
+                      title="Unlock subject (c / right-click)"
+                    >
+                      Unlock
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <span className="text-zinc-300 whitespace-nowrap">
+                      Tap face ({trackingHud.tracksCount})
+                    </span>
+                    {trackingHud.tracksCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={lockLargestSubject}
+                        className="px-1.5 py-0.5 rounded bg-[#facc15]/20 hover:bg-[#facc15]/30 text-[#facc15] cursor-pointer whitespace-nowrap"
+                        title="Lock largest face (l)"
+                      >
+                        Lock
+                      </button>
+                    )}
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={() => adjustVirtualZoomStep(1 / 1.15)}
+                  className="h-5 px-1.5 rounded bg-white/10 hover:bg-white/20 text-zinc-200 cursor-pointer"
+                  title="Zoom out (-)"
+                >
+                  -
+                </button>
+                <button
+                  type="button"
+                  onClick={() => adjustVirtualZoomStep(1.15)}
+                  className="h-5 px-1.5 rounded bg-white/10 hover:bg-white/20 text-zinc-200 cursor-pointer"
+                  title="Zoom in (+)"
+                >
+                  +
+                </button>
+                <button
+                  type="button"
+                  onClick={resetVirtualZoom}
+                  className="h-5 px-1.5 rounded bg-white/10 hover:bg-white/20 text-zinc-300 cursor-pointer whitespace-nowrap"
+                  title="Reset zoom (0)"
+                >
+                  Reset
+                </button>
+              </div>
+            )}
+
             <div className="flex items-center gap-0.5 px-2 py-0.5 rounded-full bg-black/55 backdrop-blur-sm">
               {pro.zoomShortcuts.map((z) => {
                 const active = Math.abs(pro.zoom - z) < 0.08;
@@ -3068,6 +4641,46 @@ export default function App() {
               )}
             </div>
 
+            <button
+              type="button"
+              onClick={() => {
+                if (focusHudVisible) {
+                  setFocusHudVisible(false);
+                } else {
+                  revealFocusHud();
+                }
+              }}
+              className={`h-7 px-2.5 rounded-full text-[10px] font-mono transition-colors cursor-pointer whitespace-nowrap backdrop-blur-sm tabular-nums ${
+                Math.abs(cameraEv) >= 0.05 || aeLocked
+                  ? 'bg-[#facc15]/20 text-[#facc15] border border-[#facc15]/40 font-semibold'
+                  : focusHudVisible
+                  ? 'bg-white/15 text-white'
+                  : 'bg-black/55 text-zinc-300 hover:text-white'
+              }`}
+              title="Camera Exposure Compensation (EV) & AE Lock"
+            >
+              {isLiveCam && exposureCaps.exposureCompensationSupported
+                ? `${cameraEv > 0 ? '+' : ''}${cameraEv.toFixed(1)} EV${aeLocked ? ' · AE-L' : ''}`
+                : aeLocked
+                ? 'AE-L'
+                : 'EV'}
+            </button>
+
+            {dialMode === 'timed_burst' && (
+              <button
+                type="button"
+                onClick={() => setTbSettingsOpen(true)}
+                className="h-7 px-2.5 rounded-full text-[10px] font-mono transition-colors cursor-pointer whitespace-nowrap backdrop-blur-sm bg-[#facc15]/15 text-[#facc15] border border-[#facc15]/40 font-semibold flex items-center gap-1"
+                title="Configure Timed Burst Settings"
+              >
+                <Settings className="w-3 h-3" />
+                <span>
+                  {tbConfig.intervalSec}s · {tbConfig.unlimited ? '∞' : `${tbConfig.frameCount}f`} ·{' '}
+                  {tbConfig.playbackFps}fps
+                </span>
+              </button>
+            )}
+
             {captureKind === 'photo' && dialMode !== 'pano' && (
               <button
                 type="button"
@@ -3086,6 +4699,30 @@ export default function App() {
             )}
           </div>
         </div>
+
+        {/* Timed Burst Live HUD */}
+        <TimedBurstLiveHud
+          status={tbStatus}
+          countdownSeconds={tbCountdown}
+          capturedCount={tbCapturedCount}
+          targetFrames={tbTargetFrames}
+          nextFrameInSec={tbNextFrameInSec}
+          elapsedSec={tbElapsedSec}
+          onCancelCountdown={() => {
+            clearTimedBurstTimers();
+            if (tbSessionRef.current) {
+              void deleteSessionFramesAndSession(tbSessionRef.current.id).catch(() => {});
+              tbSessionRef.current = null;
+            }
+            setTbStatus('idle');
+          }}
+          onPause={pauseTimedBurstCapture}
+          onResume={resumeTimedBurstCapture}
+          onRequestStop={() => {
+            pauseTimedBurstCapture();
+            setTbStopDialogOpen(true);
+          }}
+        />
 
         {/* Drag-and-Drop Overlay */}
         {dragOver && (
@@ -3192,7 +4829,10 @@ export default function App() {
         <OpticsDrawer
           open={activeDrawer === 'optics'}
           pro={pro}
-          exposureEv={light.exposure}
+          isLiveCam={isLiveCam}
+          cameraEv={cameraEv}
+          aeLocked={aeLocked}
+          exposureStatus={exposureStatus}
           flashMode={flashMode}
           hdrEnabled={hdrEnabled}
           leActive={leActive}
@@ -3205,11 +4845,14 @@ export default function App() {
             engineRef.current.focusCrop.anchorY = 0.44;
             engineRef.current.focusCrop.effectiveFocus = { x: 0.5, y: 0.44 };
             setPro(createDefaultProState());
+            handleResetCameraEv();
             void setZoomLevel(1.0);
-            showToast('Optics reset');
+            showToast('Optics & exposure reset');
           }}
           onUpdatePro={(updater) => setPro(updater)}
-          onChangeExposure={(ev) => setLight((l) => ({ ...l, exposure: ev }))}
+          onChangeCameraEv={handleChangeCameraEv}
+          onResetCameraEv={handleResetCameraEv}
+          onToggleAeLock={handleToggleAeLock}
           onChangeIso={handleChangeIso}
           onSetZoom={setZoomLevel}
           onSelectShutterSpeed={handleSelectShutterSpeed}
@@ -3271,6 +4914,13 @@ export default function App() {
         leActive={leActive}
         leIsBulb={leProgress.isBulb}
         panoActive={panoActive}
+        timedBurstActive={
+          tbStatus === 'capturing' ||
+          tbStatus === 'saving' ||
+          tbStatus === 'preparing' ||
+          tbStatus === 'paused' ||
+          tbStatus === 'countdown'
+        }
         activeShutterLabel={
           pro.longExposure.duration !== 'auto'
             ? findShutterOption(pro.longExposure.duration).shortLabel
@@ -3284,6 +4934,11 @@ export default function App() {
         onOpenFilters={() => {
           setActiveDrawer('none');
           setFilterCarouselOpen((v) => !v);
+        }}
+        onOpenTimedBurstSettings={() => {
+          setActiveDrawer('none');
+          setFilterCarouselOpen(false);
+          setTbSettingsOpen(true);
         }}
         onToggleOptics={() => {
           setFilterCarouselOpen(false);
@@ -3333,6 +4988,105 @@ export default function App() {
             validImgs.forEach((im, i) => cctx.drawImage(im, i * fw, 0, fw, fh));
             downloadAsset(cap, `ascii-cam-contact-strip-${Date.now()}.png`);
           }
+        }}
+      />
+
+      {/* TIMED BURST SETTINGS & WORKFLOW MODALS */}
+      <TimedBurstSettingsSheet
+        open={tbSettingsOpen}
+        config={tbConfig}
+        disabled={tbStatus === 'capturing' || tbStatus === 'saving' || tbStatus === 'generating'}
+        wakeLockSupported={typeof navigator !== 'undefined' && 'wakeLock' in navigator}
+        outputResolutionLabel={`${outCanvasRef.current?.width || 640}×${outCanvasRef.current?.height || 800}`}
+        onChangeConfig={(next) => {
+          setTbConfig(next);
+          saveTimedBurstConfig(next);
+        }}
+        onClose={() => setTbSettingsOpen(false)}
+      />
+
+      <TimedBurstStopDialog
+        open={tbStopDialogOpen}
+        capturedCount={tbCapturedCount}
+        onGenerateVideo={() => {
+          if (tbSessionRef.current) {
+            void generateTimedBurstVideo(tbSessionRef.current);
+          }
+        }}
+        onResume={resumeTimedBurstCapture}
+        onDiscard={() => void discardTimedBurstSession(tbSessionRef.current)}
+      />
+
+      <TimedBurstRecoveryDialog
+        session={tbRecoverSession}
+        onResumeCapture={() => {
+          const s = tbRecoverSession;
+          setTbRecoverSession(null);
+          if (s) {
+            setDialMode('timed_burst');
+            setCaptureKind('photo');
+            void startTimedBurstCapture(s);
+          }
+        }}
+        onGenerateVideo={() => {
+          const s = tbRecoverSession;
+          setTbRecoverSession(null);
+          if (s) void generateTimedBurstVideo(s);
+        }}
+        onDiscard={() => void discardTimedBurstSession(tbRecoverSession)}
+      />
+
+      <TimedBurstGeneratingModal
+        open={tbGeneratingOpen}
+        progress={tbEncodeProgress}
+        errorMsg={tbEncodeError}
+        onCancel={() => {
+          tbAbortEncodeRef.current = true;
+        }}
+        onRetry={() => {
+          if (tbEncodeSessionRef.current) {
+            void generateTimedBurstVideo(tbEncodeSessionRef.current);
+          }
+        }}
+        onDiscard={() => void discardTimedBurstSession(tbEncodeSessionRef.current)}
+      />
+
+      <TimedBurstCompleteModal
+        open={tbStatus === 'completed' && tbCompletedVideo !== null && tbCompletedUrl !== null}
+        video={tbCompletedVideo}
+        videoUrl={tbCompletedUrl}
+        onOpenInGallery={() => {
+          setTbStatus('idle');
+          setTbCompletedVideo(null);
+          setTbCompletedUrl(null);
+          setGalleryOpen(true);
+        }}
+        onShare={async (vid) => {
+          try {
+            const file = new File([vid.blob], vid.filename, { type: vid.mimeType });
+            if (navigator.share && navigator.canShare?.({ files: [file] })) {
+              await navigator.share({ title: 'Kamira Timed Burst', files: [file] });
+              return;
+            }
+          } catch {
+            // fallback to download
+          }
+          if (tbCompletedUrl) {
+            void downloadAsset(tbCompletedUrl, vid.filename);
+          }
+        }}
+        onDelete={async (vid) => {
+          await deletePersistedTimedBurstVideo(vid.id).catch(() => {});
+          setCaptures((prev) => prev.filter((c) => c.timedBurstMeta?.persistedVideoId !== vid.id));
+          setTbStatus('idle');
+          setTbCompletedVideo(null);
+          setTbCompletedUrl(null);
+          showToast('Timed Burst video deleted');
+        }}
+        onStartNew={() => {
+          setTbStatus('idle');
+          setTbCompletedVideo(null);
+          setTbCompletedUrl(null);
         }}
       />
     </div>

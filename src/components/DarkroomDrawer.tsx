@@ -341,7 +341,34 @@ export const DarkroomDrawer: React.FC<DarkroomDrawerProps> = ({
 
         {tab === 'light' && (
           <>
-            <SliderRow label="Exposure" display={`${light.exposure > 0 ? '+' : ''}${light.exposure.toFixed(1)} EV`} min={-5} max={5} step={0.1} value={light.exposure} onChange={(v) => onUpdateLight({ exposure: v })} />
+            <div className="flex flex-col gap-1.5">
+              <div className="flex items-center justify-between text-xs text-zinc-300">
+                <span>Digital Exposure (Post)</span>
+                <div className="flex items-center gap-2">
+                  {Math.abs(light.exposure) >= 0.05 && (
+                    <button
+                      type="button"
+                      onClick={() => onUpdateLight({ exposure: 0 })}
+                      className="text-[10px] font-mono text-[#facc15] hover:underline cursor-pointer"
+                    >
+                      Reset 0
+                    </button>
+                  )}
+                  <span className="font-mono text-[11px] font-medium text-white tabular-nums">
+                    {`${light.exposure > 0 ? '+' : ''}${light.exposure.toFixed(1)} EV`}
+                  </span>
+                </div>
+              </div>
+              <input
+                type="range"
+                min={-3}
+                max={3}
+                step={0.1}
+                value={light.exposure}
+                onChange={(e) => onUpdateLight({ exposure: parseFloat(e.target.value) })}
+                className="analog-slider"
+              />
+            </div>
             <SliderRow label="Brightness" display={fmtSigned(light.brightness)} min={-100} max={100} step={1} value={light.brightness} onChange={(v) => onUpdateLight({ brightness: v })} />
             <SliderRow label="Contrast" display={fmtSigned(light.contrast)} min={-100} max={100} step={1} value={light.contrast} onChange={(v) => onUpdateLight({ contrast: v })} />
             <SliderRow label="Highlights" display={fmtSigned(light.highlights)} min={-100} max={100} step={1} value={light.highlights} onChange={(v) => onUpdateLight({ highlights: v })} />

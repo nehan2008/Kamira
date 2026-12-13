@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from 'react';
-import { Film } from 'lucide-react';
+import { Film, Settings } from 'lucide-react';
 import { CameraDialMode, CaptureItem } from '../types/camera';
 
 export type { CameraDialMode };
@@ -11,6 +11,7 @@ interface BottomShutterBarProps {
   leActive?: boolean;
   leIsBulb?: boolean;
   panoActive?: boolean;
+  timedBurstActive?: boolean;
   activeShutterLabel?: string;
   captures: CaptureItem[];
   activePanel: 'none' | 'filters' | 'darkroom' | 'optics' | 'presets';
@@ -18,6 +19,7 @@ interface BottomShutterBarProps {
   onShutterAction: () => void;
   onOpenGallery: () => void;
   onOpenFilters: () => void;
+  onOpenTimedBurstSettings?: () => void;
   onToggleOptics: () => void;
   onToggleDarkroom: () => void;
   onTogglePresets: () => void;
@@ -30,6 +32,7 @@ const DIAL_MODES: { id: CameraDialMode; label: string }[] = [
   { id: 'photo', label: 'PHOTO' },
   { id: 'motion_photo', label: 'MOTION PHOTO' },
   { id: 'pano', label: 'PANO' },
+  { id: 'timed_burst', label: 'TIMED BURST' },
 ];
 
 export const BottomShutterBar: React.FC<BottomShutterBarProps> = ({
@@ -39,6 +42,7 @@ export const BottomShutterBar: React.FC<BottomShutterBarProps> = ({
   leActive = false,
   leIsBulb = false,
   panoActive = false,
+  timedBurstActive = false,
   activeShutterLabel,
   captures,
   activePanel,
@@ -46,6 +50,7 @@ export const BottomShutterBar: React.FC<BottomShutterBarProps> = ({
   onShutterAction,
   onOpenGallery,
   onOpenFilters,
+  onOpenTimedBurstSettings,
   onToggleOptics,
   onToggleDarkroom,
   onTogglePresets,
@@ -54,6 +59,7 @@ export const BottomShutterBar: React.FC<BottomShutterBarProps> = ({
   const isRedShutter = captureKind === 'video';
   const isMotionShutter = dialMode === 'motion_photo';
   const isPanoMode = dialMode === 'pano';
+  const isTimedBurstMode = dialMode === 'timed_burst';
 
   // Center the active dial mode directly above the Shutter button (PHOTO sits at center on load)
   useEffect(() => {
@@ -72,7 +78,7 @@ export const BottomShutterBar: React.FC<BottomShutterBarProps> = ({
       aria-label="Camera Shutter and Mode Controls"
       className="shrink-0 bg-black px-3 sm:px-6 pt-1.5 pb-[max(0.85rem,env(safe-area-inset-bottom))] flex flex-col items-center gap-2.5 select-none"
     >
-      {/* Centered 6-Mode Dial: TIME-LAPSE · SLO-MO · VIDEO · [PHOTO] · MOTION PHOTO · PANO */}
+      {/* Centered Mode Dial: TIME-LAPSE · SLO-MO · VIDEO · [PHOTO] · MOTION PHOTO · PANO · TIMED BURST */}
       <div className="relative w-full max-w-lg flex items-center justify-center">
         <div
           ref={dialScrollRef}
@@ -106,7 +112,7 @@ export const BottomShutterBar: React.FC<BottomShutterBarProps> = ({
         </div>
       </div>
 
-      {/* Classic 3-Slot Bottom Camera Controls: Gallery · White-Ring Shutter · 3-Circle Filters */}
+      {/* Classic 3-Slot Bottom Camera Controls: Gallery · White-Ring Shutter · Filters (+ Timed Burst Gear) */}
       <div className="w-full max-w-md flex items-center justify-between gap-4 px-1">
         {/* Left: Square Gallery Thumbnail */}
         <div className="flex-1 flex items-center justify-start min-w-0">
@@ -130,9 +136,9 @@ export const BottomShutterBar: React.FC<BottomShutterBarProps> = ({
           type="button"
           onClick={onShutterAction}
           className={`w-[68px] h-[68px] rounded-full border-[3.5px] p-[3px] flex items-center justify-center transition-transform duration-150 active:scale-92 cursor-pointer shrink-0 bg-black ${
-            leActive || panoActive
+            leActive || panoActive || timedBurstActive
               ? 'border-[#facc15] animate-pulse'
-              : isMotionShutter
+              : isMotionShutter || isTimedBurstMode
               ? 'border-[#facc15]'
               : 'border-white'
           }`}
@@ -141,6 +147,10 @@ export const BottomShutterBar: React.FC<BottomShutterBarProps> = ({
               ? isRecording
                 ? 'Stop Recording'
                 : `Start ${dialMode === 'timelapse' ? 'Time-Lapse' : dialMode === 'slomo' ? 'Slo-Mo' : 'Video'} Recording (Space)`
+              : timedBurstActive
+              ? 'Stop Timed Burst (Space)'
+              : isTimedBurstMode
+              ? 'Start Timed Burst (Space)'
               : panoActive
               ? 'Finish Panorama (Space)'
               : isPanoMode
@@ -160,6 +170,10 @@ export const BottomShutterBar: React.FC<BottomShutterBarProps> = ({
               ? isRecording
                 ? 'Stop Recording'
                 : 'Start Recording'
+              : timedBurstActive
+              ? 'Stop Timed Burst'
+              : isTimedBurstMode
+              ? 'Start Timed Burst'
               : panoActive
               ? 'Finish Panorama'
               : isPanoMode
@@ -179,6 +193,8 @@ export const BottomShutterBar: React.FC<BottomShutterBarProps> = ({
                 ? isRecording
                   ? 'w-6 h-6 rounded-[5px] bg-[#ef4444]'
                   : 'w-full h-full rounded-full bg-[#ef4444]'
+                : timedBurstActive
+                ? 'w-6 h-6 rounded-[5px] bg-[#facc15]'
                 : panoActive
                 ? 'w-6 h-6 rounded-[5px] bg-white'
                 : leActive && leIsBulb
@@ -191,6 +207,9 @@ export const BottomShutterBar: React.FC<BottomShutterBarProps> = ({
             {isMotionShutter && !isRedShutter && !leActive && (
               <span className="w-3.5 h-3.5 rounded-full border border-[#eab308]/80" />
             )}
+            {isTimedBurstMode && !timedBurstActive && !isRedShutter && !leActive && (
+              <span className="text-[9px] font-mono font-bold text-black tracking-tight">TB</span>
+            )}
             {isRedShutter && !isRecording && dialMode === 'slomo' && (
               <span className="text-[9px] font-mono font-bold text-white/95 tracking-tight">SLO</span>
             )}
@@ -200,8 +219,19 @@ export const BottomShutterBar: React.FC<BottomShutterBarProps> = ({
           </span>
         </button>
 
-        {/* Right: Classic 3-Circle Filter Carousel Toggle */}
-        <div className="flex-1 flex items-center justify-end min-w-0">
+        {/* Right: Timed Burst Settings Gear (when selected) + Classic 3-Circle Filter Carousel Toggle */}
+        <div className="flex-1 flex items-center justify-end gap-1.5 min-w-0">
+          {isTimedBurstMode && onOpenTimedBurstSettings && (
+            <button
+              type="button"
+              onClick={onOpenTimedBurstSettings}
+              className="w-10 h-10 rounded-full border border-[#facc15]/45 bg-[#facc15]/12 text-[#facc15] hover:bg-[#facc15]/22 flex items-center justify-center transition-colors cursor-pointer shrink-0"
+              title="Timed Burst Settings"
+              aria-label="Timed Burst Settings"
+            >
+              <Settings className="w-[18px] h-[18px] stroke-[1.85]" />
+            </button>
+          )}
           <button
             type="button"
             onClick={onOpenFilters}

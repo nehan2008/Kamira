@@ -1,10 +1,13 @@
 import React from 'react';
 import {
+  Bug,
   Camera,
   Clock,
   Download,
   ImagePlus,
   RefreshCw,
+  ScanFace,
+  Unlock,
   Video,
   Zap,
 } from 'lucide-react';
@@ -20,7 +23,13 @@ interface CameraTopBarProps {
   flashMode: FlashMode;
   hdrEnabled: boolean;
   timerSec: number;
+  autoFrameEnabled: boolean;
+  subjectLocked: boolean;
+  debugOverlay: boolean;
   onCycleFlash: () => void;
+  onToggleAutoFrame: () => void;
+  onUnlockSubject: () => void;
+  onToggleDebug: () => void;
   onToggleHdr: () => void;
   onCycleTimer: () => void;
   onUploadClick: () => void;
@@ -38,7 +47,13 @@ export const CameraTopBar: React.FC<CameraTopBarProps> = ({
   flashMode,
   hdrEnabled,
   timerSec,
+  autoFrameEnabled,
+  subjectLocked,
+  debugOverlay,
   onCycleFlash,
+  onToggleAutoFrame,
+  onUnlockSubject,
+  onToggleDebug,
   onToggleHdr,
   onCycleTimer,
   onUploadClick,
@@ -55,12 +70,12 @@ export const CameraTopBar: React.FC<CameraTopBarProps> = ({
 
   return (
     <header className="shrink-0 bg-black px-2.5 sm:px-5 h-11 sm:h-12 flex items-center justify-between gap-2 select-none">
-      {/* Left: Classic Monochrome Camera Toggles (Flash · HDR · Timer · Input) */}
+      {/* Left: Classic Monochrome Camera Toggles (Flash · Auto Framing · HDR · Timer · Input) */}
       <div className="flex items-center gap-0.5 sm:gap-2 shrink-0">
         <button
           type="button"
           onClick={onCycleFlash}
-          className={`h-9 min-w-[40px] px-1.5 flex items-center justify-center gap-1 text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+          className={`h-9 min-w-[36px] sm:min-w-[40px] px-1 sm:px-1.5 flex items-center justify-center gap-1 text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
             flashMode === 'on'
               ? 'text-[#facc15]'
               : flashMode === 'auto'
@@ -76,8 +91,33 @@ export const CameraTopBar: React.FC<CameraTopBarProps> = ({
 
         <button
           type="button"
+          onClick={onToggleAutoFrame}
+          className={`h-9 min-w-[32px] sm:min-w-[40px] px-1 sm:px-1.5 flex items-center justify-center gap-1 text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+            autoFrameEnabled ? 'text-[#facc15]' : 'text-zinc-400 hover:text-white'
+          }`}
+          title={`Auto-Frame: ${autoFrameEnabled ? 'ON' : 'OFF'} (a)`}
+          aria-pressed={autoFrameEnabled}
+        >
+          <ScanFace className="w-4 h-4 stroke-[1.75]" />
+          <span className="hidden sm:inline text-[10px] sm:text-[11px] uppercase tracking-wide">Auto</span>
+        </button>
+
+        {subjectLocked && (
+          <button
+            type="button"
+            onClick={onUnlockSubject}
+            className="h-7 px-2 rounded-full bg-[#facc15]/20 border border-[#facc15]/50 text-[#facc15] flex items-center justify-center gap-1 text-[10px] font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            title="Unlock Subject (c / right-click)"
+          >
+            <Unlock className="w-3 h-3 stroke-[2]" />
+            <span>Unlock</span>
+          </button>
+        )}
+
+        <button
+          type="button"
           onClick={onToggleHdr}
-          className={`h-9 px-1.5 flex items-center justify-center text-[11px] font-semibold tracking-wide transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+          className={`h-9 px-1 sm:px-1.5 flex items-center justify-center text-[11px] font-semibold tracking-wide transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
             hdrEnabled ? 'text-[#facc15]' : 'text-zinc-300 hover:text-white'
           }`}
           title="Toggle HDR Tone"
@@ -89,7 +129,7 @@ export const CameraTopBar: React.FC<CameraTopBarProps> = ({
         <button
           type="button"
           onClick={onCycleTimer}
-          className={`h-9 min-w-[36px] px-1 flex items-center justify-center gap-0.5 text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+          className={`h-9 min-w-[30px] sm:min-w-[36px] px-1 flex items-center justify-center gap-0.5 text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
             timerSec > 0 ? 'text-[#facc15]' : 'text-zinc-300 hover:text-white'
           }`}
           title={timerSec > 0 ? `Self-Timer: ${timerSec}s` : 'Self-Timer: Off'}
@@ -102,7 +142,7 @@ export const CameraTopBar: React.FC<CameraTopBarProps> = ({
         <button
           type="button"
           onClick={onToggleLiveCam}
-          className={`h-9 min-w-[36px] px-1.5 flex items-center justify-center gap-1 text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+          className={`h-9 min-w-[30px] sm:min-w-[36px] px-1 sm:px-1.5 flex items-center justify-center gap-1 text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
             isLiveCam ? 'text-[#facc15]' : 'text-zinc-300 hover:text-white'
           }`}
           title={isLiveCam ? 'Stop Live Camera' : 'Start Live Camera'}
@@ -115,7 +155,7 @@ export const CameraTopBar: React.FC<CameraTopBarProps> = ({
         <button
           type="button"
           onClick={onUploadClick}
-          className="h-9 min-w-[36px] px-1.5 flex items-center justify-center gap-1 text-[11px] font-medium text-zinc-300 hover:text-white transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          className="h-9 min-w-[30px] sm:min-w-[36px] px-1 sm:px-1.5 flex items-center justify-center gap-1 text-[11px] font-medium text-zinc-300 hover:text-white transition-colors cursor-pointer whitespace-nowrap shrink-0"
           title="Load Photo"
           aria-label="Load Photo"
         >
@@ -141,8 +181,21 @@ export const CameraTopBar: React.FC<CameraTopBarProps> = ({
         )}
       </div>
 
-      {/* Right: Camera Switch & Export */}
+      {/* Right: Debug Overlay, Camera Switch & Export */}
       <div className="flex items-center gap-0.5 sm:gap-2 shrink-0">
+        <button
+          type="button"
+          onClick={onToggleDebug}
+          className={`h-9 min-w-[34px] px-1.5 flex items-center justify-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+            debugOverlay ? 'text-[#22d3ee]' : 'text-zinc-300 hover:text-white'
+          }`}
+          title={`Tracking Debug Overlay: ${debugOverlay ? 'ON' : 'OFF'} (h)`}
+          aria-pressed={debugOverlay}
+        >
+          <Bug className="w-4 h-4 stroke-[1.75]" />
+          <span className="hidden lg:inline text-[11px]">Debug</span>
+        </button>
+
         <button
           type="button"
           onClick={onFlipCamera}

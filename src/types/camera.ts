@@ -276,6 +276,12 @@ export interface CameraExposureCapabilities {
   stepExposureUs: number;
   currentExposureMode: string | null;
   currentExposureUs: number | null;
+  exposureCompensationSupported: boolean;
+  minEv: number;
+  maxEv: number;
+  stepEv: number;
+  currentHardwareEv: number | null;
+  exposureLockSupported: boolean;
   imageCaptureSupported: boolean;
   takePhotoSupported: boolean;
   photoCapabilitiesSummary: string;
@@ -291,9 +297,12 @@ export interface CaptureExposureMeta {
   iso: number;
   ev: number;
   hardwareExposureAppliedUs?: number | null;
+  hardwareEvApplied?: number | null;
+  aeLocked?: boolean;
+  exposureSource?: 'hardware' | 'darkroom' | 'neutral';
 }
 
-export type CameraDialMode = 'timelapse' | 'slomo' | 'video' | 'photo' | 'motion_photo' | 'pano';
+export type CameraDialMode = 'timelapse' | 'slomo' | 'video' | 'photo' | 'motion_photo' | 'pano' | 'timed_burst';
 
 export interface CinemaVideoState {
   fps: 24 | 25 | 30 | 60;
@@ -372,6 +381,20 @@ export interface ProState {
   timerSec: number;
 }
 
+export interface TimedBurstCaptureSummary {
+  sessionId: string;
+  persistedVideoId: string;
+  totalFrames: number;
+  intervalSec: number;
+  playbackFps: number;
+  actualCaptureDurationSec: number;
+  videoDurationSec: number;
+  width: number;
+  height: number;
+  fileSizeBytes: number;
+  encoderMethod: string;
+}
+
 export interface CaptureItem {
   id: number;
   timestamp: string;
@@ -383,8 +406,12 @@ export interface CaptureItem {
   caption?: string;
   exposureMeta?: CaptureExposureMeta;
   playbackRate?: number;
-  videoModeTag?: 'VIDEO' | 'SLO-MO' | 'TIME-LAPSE';
+  videoModeTag?: 'VIDEO' | 'SLO-MO' | 'TIME-LAPSE' | 'TIMED BURST';
   isPano?: boolean;
+  album?: 'camera_roll' | 'timed_burst';
+  mimeType?: string;
+  downloadFilename?: string;
+  timedBurstMeta?: TimedBurstCaptureSummary;
 }
 
 export function createDefaultCinemaVideoState(): CinemaVideoState {
@@ -417,6 +444,12 @@ export function createDefaultCameraExposureCapabilities(
     stepExposureUs: 0,
     currentExposureMode: null,
     currentExposureUs: null,
+    exposureCompensationSupported: false,
+    minEv: 0,
+    maxEv: 0,
+    stepEv: 0.1,
+    currentHardwareEv: null,
+    exposureLockSupported: false,
     imageCaptureSupported: false,
     takePhotoSupported: false,
     photoCapabilitiesSummary:

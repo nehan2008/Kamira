@@ -47,6 +47,76 @@ export function formatExposureSeconds(sec: number): string {
   return Number.isInteger(sec) ? `${sec}s` : `${sec.toFixed(1)}s`;
 }
 
+export interface EffectiveEvRange {
+  supported: boolean;
+  min: number;
+  max: number;
+  step: number;
+  restrictedToHardware: boolean;
+}
+
+export function getEffectiveEvRange(caps: CameraExposureCapabilities): EffectiveEvRange {
+  if (
+    caps.sourceType !== 'webcam' ||
+    !caps.exposureCompensationSupported ||
+    caps.maxEv <= caps.minEv ||
+    !(caps.minEv < 0 && caps.maxEv > 0)
+  ) {
+    return {
+      supported: false,
+      min: 0,
+      max: 0,
+      step: 0.1,
+      restrictedToHardware: false,
+    };
+  }
+  const min = Math.max(-3, Number(caps.minEv.toFixed(3)));
+  const max = Math.min(3, Number(caps.maxEv.toFixed(3)));
+  if (max <= min) {
+    return {
+      supported: false,
+      min: 0,
+      max: 0,
+      step: 0.1,
+      restrictedToHardware: false,
+    };
+  }
+  const rawStep = caps.stepEv > 0 ? caps.stepEv : 0.1;
+  // Cap step sensibly so slider remains responsive on coarse steps, while keeping native step accuracy
+  const step = Math.max(0.05, Math.min(max - min, Number(rawStep.toFixed(4))));
+  return {
+    supported: true,
+    min,
+    max,
+    step,
+    restrictedToHardware: caps.minEv > -3 || caps.maxEv < 3,
+  };
+}
+
+/**
+ * Quantizes target EV against 0.0 EV center so 0.0 EV is always exact even when
+ * hardware step is 1/3 EV (e.g. 0.3333) and min is -2.0.
+ */
+export function quantizeEvForHardware(targetEv: number, caps: CameraExposureCapabilities): number {
+  const range = getEffectiveEvRange(caps);
+  if (!range.supported) return 0;
+  const clamped = Math.max(range.min, Math.min(range.max, Number.isFinite(targetEv) ? targetEv : 0));
+  const step = Math.max(0.05, range.step);
+  // Snap near-zero explicitly to 0.0 EV when 0 lies within hardware bounds
+  if (range.min <= 0 && range.max >= 0 && Math.abs(clamped) < step * 0.35) {
+    return 0;
+  }
+  const snapped = Math.round(clamped / step) * step;
+  const bounded = Math.max(range.min, Math.min(range.max, snapped));
+  return Math.abs(bounded) < 0.005 ? 0 : Number(bounded.toFixed(3));
+}
+
+export function formatEvValue(ev: number): string {
+  const safe = Math.abs(ev) < 0.04 ? 0 : ev;
+  const sign = safe > 0 ? '+' : '';
+  return `${sign}${safe.toFixed(1)} EV`;
+}
+
 export async function probeCameraExposureCapabilities(
   track: MediaStreamTrack | null | undefined,
   sourceType: 'demo' | 'image' | 'webcam'
@@ -63,6 +133,12 @@ export async function probeCameraExposureCapabilities(
       stepExposureUs: 0,
       currentExposureMode: null,
       currentExposureUs: null,
+      exposureCompensationSupported: false,
+      minEv: 0,
+      maxEv: 0,
+      stepEv: 0.1,
+      currentHardwareEv: null,
+      exposureLockSupported: false,
       imageCaptureSupported: false,
       takePhotoSupported: false,
       photoCapabilitiesSummary:
@@ -80,12 +156,18 @@ export async function probeCameraExposureCapabilities(
   let stepExposureUs = 0;
   let currentExposureMode: string | null = null;
   let currentExposureUs: number | null = null;
+  let exposureCompensationSupported = false;
+  let minEv = 0;
+  let maxEv = 0;
+  let stepEv = 0.1;
+  let currentHardwareEv: number | null = null;
 
   try {
     if (track.getCapabilities) {
       const caps = track.getCapabilities() as MediaTrackCapabilities & {
         exposureMode?: string[];
         exposureTime?: { min?: number; max?: number; step?: number };
+        exposureCompensation?: { min?: number; max?: number; step?: number };
       };
       if (Array.isArray(caps.exposureMode) && caps.exposureMode.length > 0) {
         exposureModeSupported = true;
@@ -103,17 +185,35 @@ export async function probeCameraExposureCapabilities(
         maxExposureUs = caps.exposureTime.max * 100;
         stepExposureUs = (caps.exposureTime.step || 1) * 100;
       }
+      if (
+        caps.exposureCompensation &&
+        typeof caps.exposureCompensation.min === 'number' &&
+        typeof caps.exposureCompensation.max === 'number' &&
+        caps.exposureCompensation.max > caps.exposureCompensation.min
+      ) {
+        exposureCompensationSupported = true;
+        minEv = caps.exposureCompensation.min;
+        maxEv = caps.exposureCompensation.max;
+        stepEv =
+          typeof caps.exposureCompensation.step === 'number' && caps.exposureCompensation.step > 0
+            ? caps.exposureCompensation.step
+            : 0.1;
+      }
     }
     if (track.getSettings) {
       const settings = track.getSettings() as MediaTrackSettings & {
         exposureMode?: string;
         exposureTime?: number;
+        exposureCompensation?: number;
       };
       if (typeof settings.exposureMode === 'string') {
         currentExposureMode = settings.exposureMode;
       }
       if (typeof settings.exposureTime === 'number') {
         currentExposureUs = settings.exposureTime * 100;
+      }
+      if (typeof settings.exposureCompensation === 'number' && Number.isFinite(settings.exposureCompensation)) {
+        currentHardwareEv = settings.exposureCompensation;
       }
     }
   } catch {
@@ -125,10 +225,14 @@ export async function probeCameraExposureCapabilities(
   let photoNotes = '';
 
   try {
-    const IC = (window as unknown as { ImageCapture?: new (t: MediaStreamTrack) => {
-      getPhotoCapabilities?: () => Promise<Record<string, unknown>>;
-      takePhoto?: () => Promise<Blob>;
-    } }).ImageCapture;
+    const IC = (typeof window !== 'undefined'
+      ? (window as unknown as {
+          ImageCapture?: new (t: MediaStreamTrack) => {
+            getPhotoCapabilities?: () => Promise<Record<string, unknown>>;
+            takePhoto?: () => Promise<Blob>;
+          };
+        }).ImageCapture
+      : undefined);
     if (typeof IC === 'function') {
       imageCaptureSupported = true;
       const ic = new IC(track);
@@ -140,23 +244,43 @@ export async function probeCameraExposureCapabilities(
         if (iw?.max && ih?.max) {
           photoNotes = `ImageCapture ${iw.max}×${ih.max}`;
         }
+        // Check if photoCaps reports exposureCompensation range when track.getCapabilities omitted it
+        const pEv = photoCaps?.exposureCompensation as { min?: number; max?: number; step?: number } | undefined;
+        if (
+          !exposureCompensationSupported &&
+          pEv &&
+          typeof pEv.min === 'number' &&
+          typeof pEv.max === 'number' &&
+          pEv.max > pEv.min
+        ) {
+          // Track constraints still require track capability support; keep photoNotes informed honestly
+          photoNotes = photoNotes
+            ? `${photoNotes} · Photo EV ${pEv.min}..+${pEv.max}`
+            : `Photo EV ${pEv.min}..+${pEv.max}`;
+        }
       }
     }
   } catch {
     // ImageCapture photo capabilities unsupported on this track
   }
 
-  let summary = '';
-  if (exposureTimeSupported && supportedExposureModes.includes('manual')) {
-    summary = `Hardware shutter ${formatExposureSeconds(minExposureUs / 1e6)}–${formatExposureSeconds(maxExposureUs / 1e6)}`;
-  } else if (exposureModeSupported) {
-    summary = `Exposure modes: ${supportedExposureModes.join(', ')} (no manual shutter duration)`;
+  // Exposure Lock requires at least one non-continuous lockable mode ('manual' or 'single-shot') alongside AE
+  const exposureLockSupported =
+    exposureModeSupported &&
+    (supportedExposureModes.includes('manual') || supportedExposureModes.includes('single-shot'));
+
+  const parts: string[] = [];
+  if (exposureCompensationSupported) {
+    parts.push(`EV ${minEv.toFixed(1)}..+${maxEv.toFixed(1)} (step ${stepEv.toFixed(2)})`);
   } else {
-    summary = 'Browser/camera hides manual exposureTime — slow shutters use computational accumulation';
+    parts.push('Hardware EV unsupported');
   }
-  if (photoNotes) {
-    summary = `${summary} · ${photoNotes}`;
+  if (exposureTimeSupported && supportedExposureModes.includes('manual')) {
+    parts.push(`Shutter ${formatExposureSeconds(minExposureUs / 1e6)}–${formatExposureSeconds(maxExposureUs / 1e6)}`);
+  } else if (exposureModeSupported) {
+    parts.push(`AE: ${supportedExposureModes.join('/')}`);
   }
+  if (photoNotes) parts.push(photoNotes);
 
   return {
     probed: true,
@@ -169,10 +293,207 @@ export async function probeCameraExposureCapabilities(
     stepExposureUs,
     currentExposureMode,
     currentExposureUs,
+    exposureCompensationSupported,
+    minEv,
+    maxEv,
+    stepEv,
+    currentHardwareEv,
+    exposureLockSupported,
     imageCaptureSupported,
     takePhotoSupported,
-    photoCapabilitiesSummary: summary,
+    photoCapabilitiesSummary: parts.join(' · '),
   };
+}
+
+export interface HardwareExposureApplyResult {
+  applied: boolean;
+  appliedEv: number | null;
+  appliedMode: string | null;
+  aeLockedApplied: boolean;
+  error: string | null;
+}
+
+/**
+ * Applies genuine hardware camera Exposure Compensation (EV stops) and Auto-Exposure / AE-Lock
+ * directly on the active MediaStreamTrack via W3C MediaTrackConstraints.
+ * Never restarts the camera or substitutes artificial digital brightness filters.
+ */
+export async function applyHardwareExposureCompensation(
+  track: MediaStreamTrack | null | undefined,
+  targetEv: number,
+  aeLocked: boolean,
+  caps: CameraExposureCapabilities,
+  manualShutterLocked = false
+): Promise<HardwareExposureApplyResult> {
+  if (!track || track.readyState !== 'live' || caps.sourceType !== 'webcam') {
+    return {
+      applied: false,
+      appliedEv: null,
+      appliedMode: null,
+      aeLockedApplied: false,
+      error: 'Camera is unavailable or session has ended.',
+    };
+  }
+  if (!track.applyConstraints) {
+    return {
+      applied: false,
+      appliedEv: null,
+      appliedMode: null,
+      aeLockedApplied: false,
+      error: 'Browser does not support live camera track constraints.',
+    };
+  }
+
+  const effectiveRange = getEffectiveEvRange(caps);
+  const canRestoreContinuousAe =
+    !aeLocked &&
+    !manualShutterLocked &&
+    caps.exposureModeSupported &&
+    (caps.supportedExposureModes.includes('continuous') || caps.supportedExposureModes.includes('single-shot'));
+
+  if (!effectiveRange.supported && !aeLocked && !canRestoreContinuousAe) {
+    return {
+      applied: false,
+      appliedEv: null,
+      appliedMode: caps.currentExposureMode,
+      aeLockedApplied: false,
+      error: 'Hardware EV compensation is not supported by this camera/browser.',
+    };
+  }
+
+  const quantizedEv = effectiveRange.supported ? quantizeEvForHardware(targetEv, caps) : 0;
+  const advancedConstraint: Record<string, unknown> = {};
+  let preSwitchContinuousMode: string | null = null;
+
+  if (aeLocked) {
+    if (!caps.exposureLockSupported) {
+      return {
+        applied: false,
+        appliedEv: caps.currentHardwareEv,
+        appliedMode: caps.currentExposureMode,
+        aeLockedApplied: false,
+        error: 'Exposure Lock (AE-L) is not supported by this camera.',
+      };
+    }
+    if (caps.supportedExposureModes.includes('manual')) {
+      advancedConstraint.exposureMode = 'manual';
+      if (track.getSettings && caps.exposureTimeSupported) {
+        const cur = track.getSettings() as MediaTrackSettings & { exposureTime?: number };
+        if (typeof cur.exposureTime === 'number' && cur.exposureTime > 0) {
+          advancedConstraint.exposureTime = cur.exposureTime;
+        }
+      }
+    } else if (caps.supportedExposureModes.includes('single-shot')) {
+      advancedConstraint.exposureMode = 'single-shot';
+    }
+    if (effectiveRange.supported) {
+      advancedConstraint.exposureCompensation = quantizedEv;
+    }
+  } else {
+    // Keep Auto Exposure active whenever EV compensation is applied (unless manual shutter speed owns mode)
+    if (!manualShutterLocked && caps.exposureModeSupported) {
+      const aeMode = caps.supportedExposureModes.includes('continuous')
+        ? 'continuous'
+        : caps.supportedExposureModes.includes('single-shot')
+        ? 'single-shot'
+        : null;
+      if (aeMode) {
+        const liveMode =
+          (track.getSettings?.() as (MediaTrackSettings & { exposureMode?: string }) | undefined)?.exposureMode ??
+          caps.currentExposureMode;
+        if (liveMode === 'manual' && effectiveRange.supported) {
+          // Step manual -> continuous first so UVC drivers unlock exposureTime before applying EV bias
+          preSwitchContinuousMode = aeMode;
+        } else {
+          advancedConstraint.exposureMode = aeMode;
+        }
+      }
+    }
+    if (effectiveRange.supported) {
+      advancedConstraint.exposureCompensation = quantizedEv;
+    }
+  }
+
+  if (!preSwitchContinuousMode && Object.keys(advancedConstraint).length === 0) {
+    return {
+      applied: false,
+      appliedEv: null,
+      appliedMode: null,
+      aeLockedApplied: false,
+      error: 'No applicable hardware exposure constraints available.',
+    };
+  }
+
+  try {
+    if (preSwitchContinuousMode) {
+      await track.applyConstraints({
+        advanced: [{ exposureMode: preSwitchContinuousMode } as MediaTrackConstraintSet],
+      });
+    }
+    if (Object.keys(advancedConstraint).length > 0) {
+      await track.applyConstraints({
+        advanced: [advancedConstraint as MediaTrackConstraintSet],
+      });
+    }
+
+    let readBackEv: number | null = effectiveRange.supported ? quantizedEv : null;
+    let readBackMode: string | null =
+      typeof advancedConstraint.exposureMode === 'string'
+        ? advancedConstraint.exposureMode
+        : preSwitchContinuousMode;
+    if (track.getSettings) {
+      const s = track.getSettings() as MediaTrackSettings & {
+        exposureCompensation?: number;
+        exposureMode?: string;
+      };
+      if (typeof s.exposureCompensation === 'number' && Number.isFinite(s.exposureCompensation)) {
+        readBackEv = s.exposureCompensation;
+      }
+      if (typeof s.exposureMode === 'string') {
+        readBackMode = s.exposureMode;
+      }
+    }
+
+    const lockVerified =
+      !aeLocked || readBackMode === 'manual' || readBackMode === 'single-shot';
+
+    if (aeLocked && !lockVerified) {
+      return {
+        applied: false,
+        appliedEv: readBackEv,
+        appliedMode: readBackMode,
+        aeLockedApplied: false,
+        error: 'Camera ignored Exposure Lock constraint and kept continuous AE.',
+      };
+    }
+
+    return {
+      applied: true,
+      appliedEv: readBackEv,
+      appliedMode: readBackMode,
+      aeLockedApplied: aeLocked && lockVerified,
+      error: null,
+    };
+  } catch (err) {
+    const msg =
+      err instanceof Error && err.message
+        ? err.message
+        : 'Camera rejected exposure adjustment.';
+    return {
+      applied: false,
+      appliedEv: null,
+      appliedMode: null,
+      aeLockedApplied: false,
+      error: msg,
+    };
+  }
+}
+
+export async function resetHardwareExposure(
+  track: MediaStreamTrack | null | undefined,
+  caps: CameraExposureCapabilities
+): Promise<HardwareExposureApplyResult> {
+  return applyHardwareExposureCompensation(track, 0, false, caps, false);
 }
 
 export async function applyHardwareShutterConstraint(
@@ -726,6 +1047,12 @@ export async function injectPngExposureMetadata(
       ['ISOSpeedRatings', String(Math.round(meta.iso))],
       ['ExposureBiasValue', `${meta.ev >= 0 ? '+' : ''}${meta.ev.toFixed(1)} EV`],
     ];
+    if (typeof meta.aeLocked === 'boolean') {
+      entries.push(['ExposureLock', meta.aeLocked ? 'Locked' : 'Auto']);
+    }
+    if (meta.hardwareEvApplied !== undefined && meta.hardwareEvApplied !== null) {
+      entries.push(['HardwareEV', `${meta.hardwareEvApplied >= 0 ? '+' : ''}${meta.hardwareEvApplied.toFixed(2)} EV`]);
+    }
     if (meta.framesAccumulated && meta.framesAccumulated > 1) {
       entries.push(['AccumulatedFrames', String(meta.framesAccumulated)]);
     }

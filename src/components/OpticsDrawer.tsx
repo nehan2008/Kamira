@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Wand2 } from 'lucide-react';
+import { Lock, RotateCcw, Unlock, Wand2 } from 'lucide-react';
 import {
   ASPECT_RATIOS,
   CameraExposureCapabilities,
@@ -10,14 +10,26 @@ import {
   ShutterSpeedId,
   ViewfinderStyle,
 } from '../types/camera';
-import { findShutterOption, resolveExposurePlan } from '../engine/longExposure';
+import {
+  findShutterOption,
+  formatEvValue,
+  getEffectiveEvRange,
+  resolveExposurePlan,
+} from '../engine/longExposure';
 import { FlashMode } from './CameraTopBar';
 import { SwipeBottomSheet } from './SwipeBottomSheet';
 
 interface OpticsDrawerProps {
   open: boolean;
   pro: ProState;
-  exposureEv: number;
+  isLiveCam: boolean;
+  cameraEv: number;
+  aeLocked: boolean;
+  exposureStatus: {
+    error: string | null;
+    hardwareAppliedEv: number | null;
+    hardwareMode: string | null;
+  };
   flashMode: FlashMode;
   hdrEnabled: boolean;
   leActive: boolean;
@@ -25,7 +37,9 @@ interface OpticsDrawerProps {
   onClose: () => void;
   onResetPro: () => void;
   onUpdatePro: (updater: (prev: ProState) => ProState) => void;
-  onChangeExposure: (ev: number) => void;
+  onChangeCameraEv: (ev: number) => void;
+  onResetCameraEv: () => void;
+  onToggleAeLock: () => void;
   onChangeIso: (iso: number) => void;
   onSetZoom: (z: number) => void;
   onSelectShutterSpeed: (speedId: ShutterSpeedId) => void;
@@ -107,7 +121,10 @@ const SectionToggle: React.FC<{
 export const OpticsDrawer: React.FC<OpticsDrawerProps> = ({
   open,
   pro,
-  exposureEv,
+  isLiveCam,
+  cameraEv,
+  aeLocked,
+  exposureStatus,
   flashMode,
   hdrEnabled,
   leActive,
@@ -115,7 +132,9 @@ export const OpticsDrawer: React.FC<OpticsDrawerProps> = ({
   onClose,
   onResetPro,
   onUpdatePro,
-  onChangeExposure,
+  onChangeCameraEv,
+  onResetCameraEv,
+  onToggleAeLock,
   onChangeIso,
   onSetZoom,
   onSelectShutterSpeed,
@@ -130,6 +149,11 @@ export const OpticsDrawer: React.FC<OpticsDrawerProps> = ({
   const [tab, setTab] = useState<'lens' | 'framing' | 'creative' | 'overlays' | 'capture'>('lens');
   const activeShutterOpt = findShutterOption(pro.longExposure.duration);
   const shutterPlan = resolveExposurePlan(activeShutterOpt, exposureCaps);
+  const evRange = getEffectiveEvRange(exposureCaps);
+  const zeroPct =
+    evRange.supported && evRange.max > evRange.min
+      ? ((0 - evRange.min) / (evRange.max - evRange.min)) * 100
+      : 50;
 
   return (
     <SwipeBottomSheet open={open} ariaLabel="Optics and Framing Controls" onClose={onClose}>
@@ -189,15 +213,109 @@ export const OpticsDrawer: React.FC<OpticsDrawerProps> = ({
             />
 
             <div className="pt-3 border-t border-white/8 flex flex-col gap-2">
-              <Slider
-                label="Exposure (EV)"
-                display={`${exposureEv > 0 ? '+' : ''}${exposureEv.toFixed(1)} EV`}
-                min={-3}
-                max={3}
-                step={0.1}
-                value={exposureEv}
-                onChange={onChangeExposure}
-              />
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-zinc-200">Exposure Compensation (EV)</span>
+                <div className="flex items-center gap-1.5">
+                  <span
+                    className={`font-mono text-[11px] font-semibold tabular-nums ${
+                      Math.abs(cameraEv) >= 0.05 ? 'text-[#facc15]' : 'text-white'
+                    }`}
+                  >
+                    {evRange.supported ? formatEvValue(cameraEv) : 'N/A'}
+                  </span>
+                  {(Math.abs(cameraEv) >= 0.05 ||
+                    aeLocked ||
+                    pro.longExposure.duration !== 'auto' ||
+                    exposureStatus.hardwareMode === 'manual') && (
+                    <button
+                      type="button"
+                      onClick={onResetCameraEv}
+                      className="h-6 px-1.5 rounded bg-white/10 hover:bg-white/20 text-[10px] font-mono text-zinc-200 flex items-center gap-1 cursor-pointer"
+                      title="Restore Normal Auto Exposure (0.0 EV)"
+                    >
+                      <RotateCcw className="w-2.5 h-2.5" />
+                      <span>Auto</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={!isLiveCam || !exposureCaps.exposureLockSupported}
+                    onClick={onToggleAeLock}
+                    className={`h-6 px-2 rounded text-[10px] font-mono font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                      aeLocked
+                        ? 'bg-[#facc15] text-black'
+                        : 'bg-white/10 hover:bg-white/15 text-zinc-200'
+                    }`}
+                    title={
+                      !isLiveCam
+                        ? 'Start live camera to lock auto-exposure'
+                        : exposureCaps.exposureLockSupported
+                        ? aeLocked
+                          ? 'Return to continuous Auto Exposure'
+                          : 'Lock current Auto Exposure (AE-L)'
+                        : 'Exposure Lock unsupported by this camera/browser'
+                    }
+                  >
+                    {aeLocked ? <Lock className="w-2.5 h-2.5" /> : <Unlock className="w-2.5 h-2.5" />}
+                    <span>{aeLocked ? 'AE-L' : 'AE'}</span>
+                  </button>
+                </div>
+              </div>
+
+              {evRange.supported ? (
+                <>
+                  <div className="relative pt-1 pb-2">
+                    <div
+                      className="absolute top-1/2 -translate-y-1/2 w-[2px] h-3 bg-white/45 pointer-events-none rounded-full"
+                      style={{ left: `${Math.max(2, Math.min(98, zeroPct))}%` }}
+                      aria-hidden="true"
+                    />
+                    <input
+                      type="range"
+                      min={evRange.min}
+                      max={evRange.max}
+                      step={evRange.step}
+                      value={Math.max(evRange.min, Math.min(evRange.max, cameraEv))}
+                      onChange={(e) => onChangeCameraEv(parseFloat(e.target.value))}
+                      className="analog-slider relative z-10 w-full"
+                      aria-label="Camera Hardware Exposure Compensation"
+                    />
+                  </div>
+                  <div className="flex items-center justify-between text-[10px] font-mono text-zinc-500 tabular-nums -mt-1.5">
+                    <span>{evRange.min.toFixed(1)} EV</span>
+                    <button
+                      type="button"
+                      onClick={onResetCameraEv}
+                      className="text-zinc-300 hover:text-[#facc15] cursor-pointer"
+                    >
+                      0.0 EV
+                    </button>
+                    <span>+{evRange.max.toFixed(1)} EV</span>
+                  </div>
+                  <div className="flex items-center justify-between text-[10px] font-mono text-zinc-400">
+                    <span>
+                      {aeLocked
+                        ? `AE Locked${exposureStatus.hardwareMode ? ` (${exposureStatus.hardwareMode})` : ''}`
+                        : `Auto Exposure + HW EV (step ${evRange.step.toFixed(2)})`}
+                    </span>
+                    {exposureStatus.hardwareAppliedEv !== null && (
+                      <span className="text-emerald-400 tabular-nums">
+                        HW {formatEvValue(exposureStatus.hardwareAppliedEv)}
+                      </span>
+                    )}
+                  </div>
+                </>
+              ) : (
+                <div className="rounded-lg border border-white/10 bg-white/[0.03] px-2.5 py-2 text-[11px] text-zinc-400">
+                  {isLiveCam
+                    ? 'Hardware EV compensation is not exposed by this camera or browser.'
+                    : 'Start live camera to probe hardware EV compensation support.'}
+                </div>
+              )}
+
+              {exposureStatus.error && (
+                <div className="text-[10px] font-mono text-[#fca5a5]">{exposureStatus.error}</div>
+              )}
             </div>
 
             {/* Focus Mode & ISO */}

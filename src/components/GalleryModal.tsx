@@ -126,6 +126,9 @@ export const GalleryModal: React.FC<GalleryModalProps> = ({
                     ? 'AUTO (NO HW)'
                     : 'AUTO'}
                   {` · ISO ${item.exposureMeta.iso}`}
+                  {(Math.abs(item.exposureMeta.ev) >= 0.05 || item.exposureMeta.hardwareEvApplied !== undefined && item.exposureMeta.hardwareEvApplied !== null) &&
+                    ` · ${item.exposureMeta.ev >= 0 ? '+' : ''}${item.exposureMeta.ev.toFixed(1)} EV`}
+                  {item.exposureMeta.aeLocked ? ' · AE-L' : ''}
                 </span>
               )}
               {item.caption && <span className="text-[#facc15] truncate max-w-full sm:max-w-[220px]">{item.caption}</span>}
@@ -167,9 +170,10 @@ export const GalleryModal: React.FC<GalleryModalProps> = ({
                     item.kind === 'video'
                       ? item.primaryUrl
                       : item.frames[Math.min(frameIdx, item.frames.length - 1)],
-                    item.kind === 'video'
-                      ? `ascii-cam-reel-${item.id}.webm`
-                      : `ascii-cam-${item.filmCode}-${item.id}.png`,
+                    item.downloadFilename ||
+                      (item.kind === 'video'
+                        ? `ascii-cam-reel-${item.id}.webm`
+                        : `ascii-cam-${item.filmCode}-${item.id}.png`),
                     item.exposureMeta
                   )
                 }

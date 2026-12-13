@@ -1,0 +1,155 @@
+name: Release Android APK
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-release-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate release signing secrets
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          missing=()
+          [ -z "${ANDROID_KEYSTORE_BASE64:-}" ] && missing+=("ANDROID_KEYSTORE_BASE64")
+          [ -z "${ANDROID_KEYSTORE_PASSWORD:-}" ] && missing+=("ANDROID_KEYSTORE_PASSWORD")
+          [ -z "${ANDROID_KEY_ALIAS:-}" ] && missing+=("ANDROID_KEY_ALIAS")
+          [ -z "${ANDROID_KEY_PASSWORD:-}" ] && missing+=("ANDROID_KEY_PASSWORD")
+
+          if [ ${#missing[@]} -ne 0 ]; then
+            echo "::error::Missing required GitHub Actions signing secrets: ${missing[*]}"
+            echo "Configure all 4 signing secrets in Settings -> Secrets and variables -> Actions before publishing a release."
+            exit 1
+          fi
+
+          mkdir -p android/keystore
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n' | base64 --decode > android/keystore/release.jks
+
+          if [ ! -s android/keystore/release.jks ]; then
+            echo "::error::Decoded keystore file is empty."
+            exit 1
+          fi
+
+      - name: Resolve release versionName and monotonic versionCode
+        id: version
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF_TYPE}" == "tag" && "${GITHUB_REF_NAME}" == v* ]]; then
+            TAG_NAME="${GITHUB_REF_NAME}"
+            VERSION_NAME="${TAG_NAME#v}"
+          else
+            TAG_NAME="v1.0.${GITHUB_RUN_NUMBER}-manual"
+            VERSION_NAME="1.0.${GITHUB_RUN_NUMBER}"
+          fi
+
+          CORE_VER="${VERSION_NAME%%-*}"
+          IFS='.' read -r MAJOR MINOR PATCH _REST <<< "${CORE_VER}.0.0.0"
+          MAJOR="${MAJOR//[^0-9]/}"
+          MINOR="${MINOR//[^0-9]/}"
+          PATCH="${PATCH//[^0-9]/}"
+          MAJOR=$((10#${MAJOR:-1}))
+          MINOR=$((10#${MINOR:-0}))
+          PATCH=$((10#${PATCH:-0}))
+
+          # Monotonically increasing versionCode across semver tags and workflow runs:
+          # e.g. v1.0.0 (run 1) -> 10000001, v1.0.1 (run 2) -> 10001002
+          SEMVER_BASE=$(( MAJOR * 10000000 + MINOR * 100000 + PATCH * 1000 ))
+          RUN_OFFSET=$(( GITHUB_RUN_NUMBER % 1000 ))
+          VERSION_CODE=$(( SEMVER_BASE + RUN_OFFSET ))
+
+          echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "Resolved release version: versionName=${VERSION_NAME}, versionCode=${VERSION_CODE}"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install web dependencies and bundle offline assets
+        run: |
+          npm ci
+          npm run build:android
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Build signed Release APK
+        working-directory: android
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ github.workspace }}/android/keystore/release.jks
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_VERSION_CODE: ${{ steps.version.outputs.version_code }}
+          ANDROID_VERSION_NAME: ${{ steps.version.outputs.version_name }}
+        run: gradle assembleRelease --no-daemon
+
+      - name: Package ASCII.CAM.apk and verify signature
+        run: |
+          set -euo pipefail
+          APK_SRC="android/app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$APK_SRC" ]; then
+            echo "::error::Signed release APK not found at $APK_SRC"
+            exit 1
+          fi
+
+          mkdir -p dist-apk
+          cp "$APK_SRC" dist-apk/ASCII.CAM.apk
+
+          APKSIGNER_BIN=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
+          if [ -z "$APKSIGNER_BIN" ]; then
+            echo "::error::apksigner not found in $ANDROID_HOME/build-tools"
+            exit 1
+          fi
+
+          "$APKSIGNER_BIN" verify --verbose --print-certs dist-apk/ASCII.CAM.apk
+
+      - name: Publish GitHub Release with ASCII.CAM.apk
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag_name }}
+          name: "ASCII.CAM ${{ steps.version.outputs.tag_name }}"
+          generate_release_notes: true
+          draft: false
+          prerelease: false
+          files: dist-apk/ASCII.CAM.apk
+
+      - name: Upload Release APK workflow artifact (manual dispatch)
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ASCII.CAM-release-apk
+          path: dist-apk/ASCII.CAM.apk
+
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -rf android/keystore

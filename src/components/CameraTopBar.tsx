@@ -11,6 +11,7 @@ import {
   Video,
   Zap,
 } from 'lucide-react';
+import { PWAInstallButton } from './PWAInstallButton';
 
 export type FlashMode = 'off' | 'auto' | 'on';
 
@@ -69,7 +70,7 @@ export const CameraTopBar: React.FC<CameraTopBarProps> = ({
   };
 
   return (
-    <header className="shrink-0 bg-black px-2.5 sm:px-5 h-11 sm:h-12 flex items-center justify-between gap-2 select-none">
+    <header className="shrink-0 bg-black px-2.5 sm:px-5 pt-[env(safe-area-inset-top)] min-h-[2.75rem] sm:min-h-[3rem] flex items-center justify-between gap-2 select-none">
       {/* Left: Classic Monochrome Camera Toggles (Flash · Auto Framing · HDR · Timer · Input) */}
       <div className="flex items-center gap-0.5 sm:gap-2 shrink-0">
         <button
@@ -217,6 +218,8 @@ export const CameraTopBar: React.FC<CameraTopBarProps> = ({
           <Download className="w-[18px] h-[18px] stroke-[1.75]" />
           <span className="hidden lg:inline text-[11px]">Save</span>
         </button>
+
+        <PWAInstallButton />
       </div>
     </header>
   );

@@ -15,6 +15,9 @@
     margin: 0;
     padding: 0;
     overflow-x: hidden;
+    overscroll-behavior: none;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
     background-color: #000000;
     color: #f5f5f4;
     font-family: var(--font-sans);

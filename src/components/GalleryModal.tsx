@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Download, Film, Pause, Play, X } from 'lucide-react';
+import { Download, Film, Pause, Play, Share2, X } from 'lucide-react';
 import { CaptureExposureMeta, CaptureItem } from '../types/camera';
 
 interface GalleryModalProps {
@@ -182,6 +182,41 @@ export const GalleryModal: React.FC<GalleryModalProps> = ({
                 <Download className="w-3.5 h-3.5" />
                 <span>{item.kind === 'video' ? 'Save Video Reel' : 'Save Still PNG'}</span>
               </button>
+
+              {typeof navigator !== 'undefined' && typeof navigator.share === 'function' && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const targetUrl =
+                      item.kind === 'video'
+                        ? item.primaryUrl
+                        : item.frames[Math.min(frameIdx, item.frames.length - 1)];
+                    const filename =
+                      item.downloadFilename ||
+                      (item.kind === 'video'
+                        ? `ascii-cam-reel-${item.id}.webm`
+                        : `ascii-cam-${item.filmCode}-${item.id}.png`);
+                    try {
+                      const res = await fetch(targetUrl);
+                      const blob = await res.blob();
+                      const file = new File([blob], filename, {
+                        type: blob.type || (item.kind === 'video' ? 'video/webm' : 'image/png'),
+                      });
+                      if (navigator.canShare?.({ files: [file] })) {
+                        await navigator.share({ title: 'ASCII.CAM', files: [file] });
+                        return;
+                      }
+                    } catch {
+                      // fallback to download if share canceled or unsupported for file type
+                    }
+                    onDownloadAsset(targetUrl, filename, item.exposureMeta);
+                  }}
+                  className="h-9 px-3.5 rounded-lg bg-white/8 hover:bg-white/14 text-xs font-medium text-white flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Share2 className="w-3.5 h-3.5" />
+                  <span>Share</span>
+                </button>
+              )}
 
               {item.kind === 'photo' && item.frames.length > 1 && (
                 <button

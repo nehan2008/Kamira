@@ -79,6 +79,7 @@ import {
 } from './engine/faceTrackMath';
 import { MediaPipeTrackers } from './engine/mediapipeTrackers';
 import { CameraTopBar, FlashMode } from './components/CameraTopBar';
+import { OfflineIndicator } from './components/PWAInstallButton';
 import { BottomShutterBar, CameraDialMode } from './components/BottomShutterBar';
 import { DarkroomDrawer, DarkroomTab } from './components/DarkroomDrawer';
 import { OpticsDrawer } from './components/OpticsDrawer';
@@ -1078,6 +1079,7 @@ export default function App() {
   );
 
   const flipCameraLens = useCallback(async () => {
+    try { navigator.vibrate?.(10); } catch { /* ignore */ }
     const next: 'user' | 'environment' = facingMode === 'user' ? 'environment' : 'user';
     setFacingMode(next);
     engineRef.current.facingMode = next;
@@ -2577,7 +2579,38 @@ export default function App() {
     };
   }, [clearTimedBurstTimers, releaseTimedBurstWakeLock]);
 
+  // Keep Android / mobile screen awake while live camera or recording is active
+  useEffect(() => {
+    if (!isLiveCam && !isRecording) return;
+    let sentinel: { release?: () => Promise<void> } | null = null;
+    let cancelled = false;
+    const nav = navigator as Navigator & {
+      wakeLock?: { request: (type: 'screen') => Promise<{ release?: () => Promise<void> }> };
+    };
+    const requestLock = async () => {
+      if (cancelled || document.visibilityState !== 'visible' || !nav.wakeLock?.request) return;
+      try {
+        sentinel = await nav.wakeLock.request('screen');
+      } catch {
+        // Wake Lock unavailable
+      }
+    };
+    void requestLock();
+    const onVis = () => {
+      if (document.visibilityState === 'visible' && !sentinel) {
+        void requestLock();
+      }
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      cancelled = true;
+      document.removeEventListener('visibilitychange', onVis);
+      void sentinel?.release?.().catch(() => {});
+    };
+  }, [isLiveCam, isRecording]);
+
   const handleShutterAction = useCallback(() => {
+    try { navigator.vibrate?.(14); } catch { /* ignore */ }
     const eng = engineRef.current;
     if (captureKind === 'video') {
       if (isRecording) stopVideoRecording();
@@ -3568,6 +3601,7 @@ export default function App() {
 
   const handleSelectDialMode = (nextDial: CameraDialMode) => {
     if (nextDial === dialMode) return;
+    try { navigator.vibrate?.(8); } catch { /* ignore */ }
     if (isRecording) stopVideoRecording();
     if (engineRef.current.computational.leActive) cancelLongExposure();
     if (panoStitcherRef.current.active) cancelPanorama();
@@ -4005,6 +4039,7 @@ export default function App() {
 
   return (
     <div className="h-[100dvh] [@media(max-height:540px)]:h-auto [@media(max-height:540px)]:min-h-[100dvh] w-full overflow-hidden [@media(max-height:540px)]:overflow-y-auto flex flex-col bg-black text-white select-none">
+      <OfflineIndicator />
       {/* Hidden File Upload Input */}
       <input
         ref={fileInputRef}

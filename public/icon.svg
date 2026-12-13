@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <radialGradient id="lensGlow" cx="50%" cy="45%" r="55%">
+      <stop offset="0%" stop-color="#27272a" />
+      <stop offset="65%" stop-color="#111110" />
+      <stop offset="100%" stop-color="#050505" />
+    </radialGradient>
+    <linearGradient id="goldRing" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fde047" />
+      <stop offset="100%" stop-color="#eab308" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="#0b0b0a" />
+  <rect x="28" y="28" width="456" height="456" rx="92" fill="none" stroke="#27272a" stroke-width="6" />
+  <circle cx="386" cy="126" r="16" fill="#ef4444" />
+  <rect x="114" y="114" width="64" height="24" rx="8" fill="#27272a" />
+  <circle cx="256" cy="256" r="138" fill="url(#lensGlow)" stroke="url(#goldRing)" stroke-width="14" />
+  <circle cx="256" cy="256" r="96" fill="none" stroke="#3f3f46" stroke-width="4" stroke-dasharray="14 10" />
+  <circle cx="256" cy="256" r="64" fill="#09090b" stroke="#facc15" stroke-width="5" />
+  <circle cx="234" cy="232" r="16" fill="#ffffff" fill-opacity="0.22" />
+  <circle cx="272" cy="274" r="7" fill="#facc15" fill-opacity="0.55" />
+</svg>

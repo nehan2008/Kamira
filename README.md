@@ -1,151 +1,205 @@
-# ASCII.CAM Vintage Film Lab
+# ASCII.CAM
 
-A real-time analog camera, darkroom, and vintage film workstation inspired by the classic iOS camera experience. Built on an interactive 60fps HTML5 Canvas 2D image-processing pipeline, it runs live webcam feeds, imported photos, or an animated studio portrait through real-time film stocks, dynamic analog drift, optical effects, and classic viewfinder overlays.
+**A camera with a little film history in it.**
 
----
+ASCII.CAM is a vintage-inspired camera app for people who enjoy the look and feel of photographs—not just taking them. Explore film-inspired colours, experiment with lens and framing effects, and capture photos, videos, and motion moments from one simple camera interface.
 
-## Features
+The project includes an Android app and a browser-based version. The Android release packages the app for use on your phone.
 
-### Minimal iPhone-Inspired Camera Interface
-- **Top Control Strip**: Monochrome quick toggles for **Flash** (`off` / `auto` / `on`), **HDR** tone mapping, **Self-Timer** (`Off`, `3s`, `5s`, `10s`), **Live Cam**, **Import Photo**, **Camera Flip** (`Front` / `Rear`), and instant **Clean PNG Export**, plus a centered recording clock (`HH:MM:SS`).
-- **Unobstructed Live Viewfinder**: Responsive canvas supporting drag-and-drop image loading, mouse-wheel/bar zoom (`1×`, `1.5×`, `2×`, `3×`, `5×` with hardware optical zoom when supported by the device), double-click lens flip, and tap-to-focus with an ephemeral inline **EV** exposure slider.
-- **Three Capture Modes**:
-  - **PHOTO**: High-resolution clean-frame PNG capture with optional countdown timer and screen flash fill.
-  - **VIDEO**: Real-time `MediaRecorder` WebM capture directly from the graded output stream with active filters, Retro-Shift, and analog overlays baked in.
-  - **MOTION PHOTO**: Continuous pre-shutter ring buffer plus post-shutter burst capture for Apple Live Photo–style playable motion sequences.
-
-### Live Horizontal Filter Carousel
-- Accessible via the bottom-right three-circle filter button (`FilterCarousel`).
-- Renders real live-processed thumbnails of your current camera or photo frame across **63 live filters** in **13 categories**:
-  - `All`, `Original`, `Film`, `Kodak` (`Kodak Gold 200`, `Kodak Portra 400`, `Kodachrome '64`, `Kodak Tri-X 400`), `Polaroid` (`Polaroid '79`, `Polaroid SX-70`), `Vintage`, `VHS` (`VHS '87 Tracking`, `VHS Hi-Fi`, `VHS Widescreen`, `Camcorder Hi8`), `Cinematic`, `Black & White`, `Warm`, `Cool`, `Retro` (`CCD Digicam`, `PS1 '98`, `Game Boy '89`, `Mono ASCII`, `Phosphor Green`), and `Artistic` (`Watercolor`, `Comic Ink`, `Artbook Sketch`, `Double Exposure`, `Braille HD`, etc.).
-- Selecting `Original` renders a clean, neutral pass-through feed; any active filter applies immediately to the live viewfinder, still captures, Motion Photos, and recorded videos.
-
-### Optics & Darkroom Bottom Sheets
-Compact translucent bottom sheets (`SwipeBottomSheet`) keep the live viewfinder visible above and support **swipe-down-to-dismiss** (touch & mouse drag), backdrop tap, or `Esc`:
-
-- **Optics**:
-  - **Lens**: Zoom magnification (`1×–8×`), Exposure (`-3` to `+3 EV`), Focus Depth (`Sharp`, `f/1.4`, `Soft`, `Tilt`), ISO Speed (`100`–`3200`), Portrait Background Blur, Fisheye Distortion, Shaped Aperture Bokeh (`circle`, `hexagon`, `star`, `heart`, `diamond`, `starburst`), and Miniature Tilt-Shift.
-  - **Framing**: Analog viewfinders (`SLR Split`, `Rangefinder`, `Super 8`, `6×6`, `Clean`), Aspect Ratios (`Native`, `3:2`, `4:3`, `1:1`, `16:9`, `9:16`, `2.35:1`, `2.39:1`), Composition Grids (`Rule of Thirds`, `Golden Ratio`, `4×4`, `Aspect Frame Guides`), and IRE False Color exposure meter.
-  - **Creative**: Analog Film Burn, RGB Channel Split, Kaleidoscope, Symmetry Mirror, Long Exposure Shutter integration (`1s`–`8s` or `Bulb`), and Light Trails Accumulator.
-  - **Overlays**: CinemaScope Black Bars, Quartz Date Stamp (`'96`), Camcorder Timecode HUD (`Hi8`, `VHS-C`, `MiniDV`), and Custom Film Note Stamp.
-  - **Capture**: Flash mode, HDR toggle, Motion Photo buffer toggle, and self-timer selector.
-- **Darkroom**:
-  - **Filters**: Full filter browser, **Dynamic Retro-Shift** live modulation (`Off`, `Kodachrome`, `Super 8`, `VHS Drift`, `Prism`), Camera Style profiles, and White Balance presets.
-  - **Light**: Exposure, Brightness, Contrast, Highlights, Shadows, Whites, Blacks.
-  - **Color**: Temperature, Tint, Saturation, Vibrance, and an **8-Band HSL Mixer** (`Red`, `Orange`, `Yellow`, `Green`, `Aqua`, `Blue`, `Purple`, `Magenta`).
-  - **Detail**: Sharpness, Structure, Clarity, Texture, Dehaze, Luminance & Color Noise Reduction.
-  - **FX**: ISO grain presets, Film Grain size/roughness, Optical Vignette, Halation, Light Leaks, Matte Film Fade, Atmospheric Glow, and Chromatic Aberration.
-  - **Studio**: Shutter Persistence, Kelvin/Tint fine control, ASCII density/contrast/noise gate, Living Eyes gaze/blink controls, and Matrix cascade overlay.
-
-### Camera Roll & Contact Sheet Gallery
-- View captured stills, play/pause and scrub **Motion Photos**, and play back recorded **WebM video reels**.
-- Download individual PNGs/WebMs or export Motion Photos as a multi-frame **Contact Strip PNG**.
+<p align="center">
+  <strong>Photo · Video · Motion Photo · Film-inspired looks</strong>
+</p>
 
 ---
 
-## Keyboard & Pointer Shortcuts
+## What you can do
 
-| Input | Action |
-| --- | --- |
-| `Space` | Trigger shutter / start or stop video recording |
-| `[` / `]` | Cycle backward / forward through filters |
-| `G` | Toggle Rule of Thirds grid |
-| `I` | Toggle IRE False Color exposure meter |
-| Tap / Click viewfinder | Set focus & metering point + reveal quick EV slider |
-| Double-click viewfinder | Flip Front / Rear camera lens |
-| Mouse wheel on stage | Adjust zoom magnification |
-| Drag & drop image | Load an image directly into the viewfinder |
+### Capture
 
----
+- **Photo** — take still photos and save image captures.
+- **Video** — record clips with your selected look and visual effects.
+- **Motion Photo** — keep a little movement around the moment you capture.
+- **Timed Burst** — capture a sequence of shots with timing controls.
+- **Self-timer** — choose a countdown before taking a photo.
+- **Camera controls** — switch cameras, adjust zoom, tap to focus, and control exposure where supported by the device.
 
-## Tech Stack
+### Find your look
 
-- **Frontend**: React 19, TypeScript, Vite 8, Tailwind CSS v4, Lucide React
-- **Image & Video Engine**: Custom HTML5 Canvas 2D pixel pipeline (`src/engine/`), Web `MediaDevices` (`getUserMedia`), `MediaRecorder` API, Web Audio API
-- **Server / Dev Environment**: Express + TSX (`server.ts`) serving Vite middleware in development and static `dist/` in production
+Browse the filter collection and try different film-inspired styles, from warm and nostalgic tones to monochrome, cinematic, VHS, and experimental effects.
 
----
+- Filter previews use static thumbnails, so browsing the collection does not need to keep processing the live camera feed.
+- Select a look to apply it to the camera preview and supported captures.
+- Choose the original/neutral look whenever you want to start fresh.
 
-## Project Structure
+### Shape the image
 
-```text
-├── server.ts                        # Express server + Vite dev middleware
-├── index.html                       # Entry HTML & viewport configuration
-├── src/
-│   ├── App.tsx                      # Main camera state, 60fps loop, capture & recording orchestration
-│   ├── index.css                    # Tailwind CSS import, slider & scrollbar styles
-│   ├── types/
-│   │   └── camera.ts                # Filter catalog (63 filters / 13 categories) & camera state types
-│   ├── engine/
-│   │   ├── filtersAndViewfinder.ts  # Visual modes, ASCII/Braille renderers, Cinema FX, analog viewfinders
-│   │   ├── colorAndGrading.ts       # Photographic styles, tonal grading, HSL mixer, Retro-Shift pass
-│   │   └── demoPortrait.ts          # Built-in animated studio portrait & pupil detection
-│   └── components/
-│       ├── CameraTopBar.tsx         # Top toolbar (Flash, HDR, Timer, Live Cam, Import, Flip, Save, Clock)
-│       ├── BottomShutterBar.tsx     # 3-mode dial (PHOTO, VIDEO, MOTION PHOTO), shutter, gallery & toggles
-│       ├── FilterCarousel.tsx       # Classic horizontal live-preview filter strip & category tabs
-│       ├── SwipeBottomSheet.tsx     # Reusable swipe-down-to-dismiss translucent bottom sheet
-│       ├── OpticsDrawer.tsx         # Lens, Framing, Creative, Overlays & Capture controls
-│       ├── DarkroomDrawer.tsx       # Filters, Light, Color, Detail, FX & Studio grading controls
-│       └── GalleryModal.tsx         # Camera roll viewer, Motion Photo player & contact-strip exporter
-```
+The **Optics** and **Darkroom** tools let you go beyond a preset.
+
+- **Optics:** zoom, exposure, focus depth, portrait blur, lens effects, framing guides, aspect ratios, and creative optical effects.
+- **Darkroom:** colour temperature, tint, saturation, contrast, highlights, shadows, detail, grain, vignette, halation, light leaks, and other finishing effects.
+- **Viewfinder styles:** choose framing guides and overlays to change the feel of the shooting experience.
+
+Some controls depend on the camera hardware and browser/device support.
+
+### Review and keep your captures
+
+Use the in-app gallery to review your photos, play supported Motion Photos and videos, and export your captures. Supported exports include image files and contact-strip images for Motion Photo sequences.
 
 ---
 
-## Getting Started
+## Get ASCII.CAM on Android
 
-### Prerequisites
-- **Node.js** 20+ (or compatible runtime with `npm`)
+The easiest way to install the Android app is to download the latest release.
 
-### Installation
+### Option 1: Download the APK
 
-```bash
+1. Open **[ASCII.CAM Releases](https://github.com/nehan2008/Kamira/releases)**.
+2. Open the latest release.
+3. Download **ASCII.CAM.apk**.
+4. Open the downloaded APK on your Android phone.
+5. If Android asks, allow your browser or file manager to install apps from that source, then continue with installation.
+
+Only download the APK from this project's official GitHub Releases page.
+
+### Option 2: Get updates with Obtainium
+
+[Obtainium](https://github.com/ImranR98/Obtainium) can watch the GitHub repository for new releases.
+
+1. Install Obtainium on your Android phone.
+2. Open it and choose **Add App**.
+3. Paste this repository URL:
+
+   https://github.com/nehan2008/Kamira
+
+4. Let Obtainium identify the GitHub release source.
+5. Add the app and install the available release.
+
+When a newer compatible release is published, Obtainium can notify you so you can update the app.
+
+---
+
+## Try it in a browser
+
+You can also run the web version locally.
+
+### You will need
+
+- [Node.js](https://nodejs.org/) 20 or newer
+- npm (included with Node.js)
+
+### 1. Get the project
+
+~~~bash
+git clone https://github.com/nehan2008/Kamira.git
+cd Kamira
+~~~
+
+### 2. Install dependencies
+
+~~~bash
 npm install
-```
+~~~
 
-### Run Development Server
+### 3. Start the development server
 
-```bash
+~~~bash
 npm run dev
-```
+~~~
 
-The app runs on `http://localhost:3000`. Grant browser camera permission when prompted to use the live webcam, or test immediately with the built-in interactive studio portrait or any dropped/uploaded image.
+Open the local address printed in your terminal. Allow camera access when your browser asks for it. You can also try the app with an imported image where that workflow is available.
 
-### Typecheck & Production Build
+### 4. Check and build
 
-```bash
+~~~bash
 npm run lint
 npm run build
-npm start
-```
+~~~
 
-### Environment Variables
-See `.env.example` for optional runtime configuration (`APP_URL` and `GEMINI_API_KEY` if using server-side endpoints).
+To build the web assets for the Android project:
+
+~~~bash
+npm run build:android
+~~~
 
 ---
 
-## Android App (Offline APK & Obtainium)
+## Keyboard shortcuts
 
-The `android/` folder contains a standalone Kotlin Android app (`com.asciicam.app`) that bundles the compiled offline app directly inside the APK so the camera, 63 filters, Darkroom, Optics, Timed Burst, Long Exposure, and Gallery all run locally on your phone with **zero Wi-Fi**.
+When using the browser version:
 
-### Install & Auto-Update via Obtainium (Recommended)
-1. Install **[Obtainium](https://github.com/ImranR98/Obtainium)** on your Android phone.
-2. Open Obtainium and tap **Add App**.
-3. Enter the GitHub repository URL:
-   ```text
-   https://github.com/nehan2008/Kamira
-   ```
-4. Leave the app source as **GitHub** (Obtainium automatically detects the latest GitHub Release and downloads `ASCII.CAM.apk`).
-5. Tap **Add**, then **Install**. Obtainium will notify you and update in-place whenever a new version tag (`v*`) is released, preserving your local settings, custom presets, and saved reels.
+| Shortcut | Action |
+| --- | --- |
+| Space | Take a photo or control video recording |
+| [ / ] | Move to the previous or next filter |
+| G | Toggle the composition grid |
+| I | Toggle the IRE exposure display |
+| Click/tap the viewfinder | Set the focus and metering point |
+| Double-click the viewfinder | Switch between front and rear cameras |
+| Mouse wheel over the viewfinder | Adjust zoom |
+| Drag an image onto the viewfinder | Load that image |
 
-### Direct APK Download
-1. Open the repository **Releases** page: `https://github.com/nehan2008/Kamira/releases`
-2. Download `ASCII.CAM.apk` from the latest release and open it on your Android device.
+Available shortcuts can vary by device and input method.
 
-### Building Locally or Publishing Signed Releases
-- Bundle offline web assets into `android/app/src/main/assets/public/`:
-  ```bash
-  npm run build:android
-  ```
-- Signed release APKs are built automatically by `.github/workflows/build-apk.yml` whenever a version tag (for example `v1.0.0`) is pushed, verified with `apksigner`, and attached as `ASCII.CAM.apk` to the corresponding GitHub Release.
+---
 
+## Built with
+
+ASCII.CAM combines a web-based camera interface with an Android application wrapper.
+
+- **UI:** React, TypeScript, Vite, and Tailwind CSS
+- **Camera and capture:** browser media APIs, Canvas, and MediaRecorder
+- **Image processing:** custom Canvas-based rendering and colour-grading code
+- **Android:** Kotlin, Android SDK, and AndroidX WebKit
+
+---
+
+## How Android releases are made
+
+The repository includes a GitHub Actions workflow that builds and signs the Android APK when changes are pushed to the main branch.
+
+The workflow:
+
+1. Installs the project dependencies and checks the TypeScript code.
+2. Builds the web assets bundled into the Android app.
+3. Builds the Android release APK.
+4. Verifies the APK signature.
+5. Publishes a GitHub Release with the file named **ASCII.CAM.apk**.
+
+Release signing credentials are stored as GitHub Actions secrets; the keystore is not committed to the repository.
+
+You can follow builds in [GitHub Actions](https://github.com/nehan2008/Kamira/actions) and get published APKs from [Releases](https://github.com/nehan2008/Kamira/releases).
+
+---
+
+## Project layout
+
+~~~text
+.
+├── android/                 # Native Android application
+├── scripts/                 # Build and Android asset-sync scripts
+├── src/
+│   ├── components/          # Camera interface and UI components
+│   ├── engine/              # Image processing and visual effects
+│   └── types/               # Camera and filter types
+├── .github/workflows/       # Automated Android release workflow
+├── server.ts                # Local development server
+└── package.json             # Scripts and dependencies
+~~~
+
+---
+
+## Feedback and contributions
+
+Found a bug, have an idea, or want to suggest an improvement?
+
+- [Open an issue](https://github.com/nehan2008/Kamira/issues) with steps to reproduce the problem.
+- Include your device model and Android/browser version when reporting camera or performance issues.
+- For feature ideas, describe the problem you want to solve and how you expect the app to behave.
+
+Thanks for checking out ASCII.CAM.
+
+---
+
+<p align="center">
+  <sub>ASCII.CAM — make the moment look like yours.</sub>
+</p>

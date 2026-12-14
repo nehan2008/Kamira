@@ -1,8 +1,8 @@
-# ASCII.CAM
+# Kamira
 
 **A camera with a little film history in it.**
 
-ASCII.CAM is a vintage-inspired camera app for people who enjoy the look and feel of photographs—not just taking them. Explore film-inspired colours, experiment with lens and framing effects, and capture photos, videos, and motion moments from one simple camera interface.
+Kamira is a vintage-inspired camera app for people who enjoy the look and feel of photographs—not just taking them. Explore film-inspired colours, experiment with lens and framing effects, and capture photos, videos, and motion moments from one simple camera interface.
 
 The project includes an Android app and a browser-based version. The Android release packages the app for use on your phone.
 
@@ -47,15 +47,15 @@ Use the in-app gallery to review your photos, play supported Motion Photos and v
 
 ---
 
-## Get ASCII.CAM on Android
+## Get Kamira on Android
 
 The easiest way to install the Android app is to download the latest release.
 
 ### Option 1: Download the APK
 
-1. Open **[ASCII.CAM Releases](https://github.com/nehan2008/Kamira/releases)**.
+1. Open **[Kamira Releases](https://github.com/nehan2008/Kamira/releases)**.
 2. Open the latest release.
-3. Download **ASCII.CAM.apk**.
+3. Download **Kamira.apk**.
 4. Open the downloaded APK on your Android phone.
 5. If Android asks, allow your browser or file manager to install apps from that source, then continue with installation.
 
@@ -144,7 +144,7 @@ Available shortcuts can vary by device and input method.
 
 ## Built with
 
-ASCII.CAM combines a web-based camera interface with an Android application wrapper.
+Kamira combines a web-based camera interface with an Android application wrapper.
 
 - **UI:** React, TypeScript, Vite, and Tailwind CSS
 - **Camera and capture:** browser media APIs, Canvas, and MediaRecorder
@@ -163,7 +163,7 @@ The workflow:
 2. Builds the web assets bundled into the Android app.
 3. Builds the Android release APK.
 4. Verifies the APK signature.
-5. Publishes a GitHub Release with the file named **ASCII.CAM.apk**.
+5. Publishes a GitHub Release with the file named **Kamira.apk**.
 
 Release signing credentials are stored as GitHub Actions secrets; the keystore is not committed to the repository.
 
@@ -196,10 +196,10 @@ Found a bug, have an idea, or want to suggest an improvement?
 - Include your device model and Android/browser version when reporting camera or performance issues.
 - For feature ideas, describe the problem you want to solve and how you expect the app to behave.
 
-Thanks for checking out ASCII.CAM.
+Thanks for checking out Kamira.
 
 ---
 
 <p align="center">
-  <sub>ASCII.CAM — make the moment look like yours.</sub>
+  <sub>Kamira — make the moment look like yours.</sub>
 </p>

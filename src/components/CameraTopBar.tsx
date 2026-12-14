@@ -35,7 +35,7 @@ interface CameraTopBarProps {
   onSavePng: () => void;
 }
 
-export const CameraTopBar: React.FC<CameraTopBarProps> = ({
+export const CameraTopBar: React.FC<CameraTopBarProps> = React.memo(({
   facingMode,
   isRecording,
   recordingSeconds,
@@ -204,4 +204,6 @@ export const CameraTopBar: React.FC<CameraTopBarProps> = ({
       </div>
     </header>
   );
-};
+});
+
+CameraTopBar.displayName = 'CameraTopBar';

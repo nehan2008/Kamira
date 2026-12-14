@@ -38,7 +38,7 @@ const DIAL_MODES: { id: CameraDialMode; label: string }[] = [
   { id: 'timed_burst', label: 'TIMED BURST' },
 ];
 
-export const BottomShutterBar: React.FC<BottomShutterBarProps> = ({
+export const BottomShutterBar: React.FC<BottomShutterBarProps> = React.memo(({
   dialMode,
   captureKind,
   isRecording,
@@ -63,14 +63,18 @@ export const BottomShutterBar: React.FC<BottomShutterBarProps> = ({
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const trackRef = useRef<HTMLDivElement | null>(null);
   const btnRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const offsetsRef = useRef<number[]>(new Array(DIAL_MODES.length).fill(0));
   const wheelLockUntilRef = useRef<number>(0);
   const suppressClickUntilRef = useRef<number>(0);
   const hasMeasuredRef = useRef<boolean>(false);
 
-  const [trackX, setTrackX] = useState<number>(0);
+  const onSelectDialModeRef = useRef(onSelectDialMode);
+  onSelectDialModeRef.current = onSelectDialMode;
+  const dialModeRef = useRef(dialMode);
+  dialModeRef.current = dialMode;
+
   const [isDragging, setIsDragging] = useState<boolean>(false);
   const [previewIdx, setPreviewIdx] = useState<number | null>(null);
-  const [enableTransition, setEnableTransition] = useState<boolean>(false);
 
   const dragRef = useRef<{
     active: boolean;
@@ -109,38 +113,48 @@ export const BottomShutterBar: React.FC<BottomShutterBarProps> = ({
   const isPanoMode = dialMode === 'pano';
   const isTimedBurstMode = dialMode === 'timed_burst';
 
-  const getOffsetForIndex = useCallback((idx: number): number => {
+  const measureOffsets = useCallback(() => {
     const vp = viewportRef.current;
-    const btn = btnRefs.current[idx];
-    if (!vp || !btn) return 0;
-    const vpCenter = vp.clientWidth / 2;
-    const btnCenter = btn.offsetLeft + btn.offsetWidth / 2;
-    return vpCenter - btnCenter;
+    if (!vp) return;
+    const vpCenter = vp.clientWidth * 0.5;
+    const next = offsetsRef.current;
+    for (let i = 0; i < DIAL_MODES.length; i++) {
+      const btn = btnRefs.current[i];
+      if (btn) {
+        next[i] = vpCenter - (btn.offsetLeft + btn.offsetWidth * 0.5);
+      }
+    }
   }, []);
 
-  const findNearestIndex = useCallback(
-    (offsetX: number): number => {
-      let bestIdx = 0;
-      let bestDist = Infinity;
-      for (let i = 0; i < DIAL_MODES.length; i++) {
-        const dist = Math.abs(getOffsetForIndex(i) - offsetX);
-        if (dist < bestDist) {
-          bestDist = dist;
-          bestIdx = i;
-        }
+  const applyTrackTransform = useCallback((x: number, animate: boolean) => {
+    const track = trackRef.current;
+    if (!track) return;
+    track.style.transition = animate
+      ? 'transform 280ms cubic-bezier(0.22, 1, 0.36, 1)'
+      : 'none';
+    track.style.transform = `translate3d(${x}px, 0, 0)`;
+  }, []);
+
+  const findNearestIndex = useCallback((offsetX: number): number => {
+    const offsets = offsetsRef.current;
+    let bestIdx = 0;
+    let bestDist = Infinity;
+    for (let i = 0; i < DIAL_MODES.length; i++) {
+      const dist = Math.abs(offsets[i] - offsetX);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestIdx = i;
       }
-      return bestIdx;
-    },
-    [getOffsetForIndex]
-  );
+    }
+    return bestIdx;
+  }, []);
 
   const syncCenterOffset = useCallback(
     (animate: boolean) => {
-      const targetX = getOffsetForIndex(activeIdx);
-      setEnableTransition(animate);
-      setTrackX(targetX);
+      measureOffsets();
+      applyTrackTransform(offsetsRef.current[activeIdx] ?? 0, animate);
     },
-    [activeIdx, getOffsetForIndex]
+    [activeIdx, applyTrackTransform, measureOffsets]
   );
 
   // Center active mode smoothly whenever dialMode changes
@@ -151,20 +165,31 @@ export const BottomShutterBar: React.FC<BottomShutterBarProps> = ({
     hasMeasuredRef.current = true;
   }, [activeIdx, syncCenterOffset]);
 
-  // Re-center without jump on resize
+  // Re-measure & re-center without jump on resize or font readiness
   useEffect(() => {
     const vp = viewportRef.current;
     if (!vp) return;
     const ro = new ResizeObserver(() => {
       if (!dragRef.current.dragging) {
         syncCenterOffset(false);
+      } else {
+        measureOffsets();
       }
     });
     ro.observe(vp);
-    return () => ro.disconnect();
-  }, [syncCenterOffset]);
+    let cancelled = false;
+    document.fonts?.ready?.then(() => {
+      if (!cancelled && !dragRef.current.dragging) {
+        syncCenterOffset(false);
+      }
+    });
+    return () => {
+      cancelled = true;
+      ro.disconnect();
+    };
+  }, [measureOffsets, syncCenterOffset]);
 
-  // Unified Pointer Drag & Momentum Snap for both touch and mouse
+  // Unified Pointer Drag & Momentum Snap (single lifetime registration, zero DOM reflows on pointermove)
   useEffect(() => {
     const onMove = (e: PointerEvent) => {
       const d = dragRef.current;
@@ -181,14 +206,14 @@ export const BottomShutterBar: React.FC<BottomShutterBarProps> = ({
         if (Math.abs(dx) > 5) {
           d.dragging = true;
           setIsDragging(true);
-          setEnableTransition(false);
         } else {
           return;
         }
       }
 
-      const maxOffset = getOffsetForIndex(0);
-      const minOffset = getOffsetForIndex(DIAL_MODES.length - 1);
+      const offsets = offsetsRef.current;
+      const maxOffset = offsets[0] ?? 0;
+      const minOffset = offsets[DIAL_MODES.length - 1] ?? 0;
       let rawX = d.startOffset + dx;
 
       // Rubber-band resistance beyond ends
@@ -206,13 +231,14 @@ export const BottomShutterBar: React.FC<BottomShutterBarProps> = ({
       d.lastTime = now;
       d.currentX = rawX;
 
+      applyTrackTransform(rawX, false);
+
       const nearest = findNearestIndex(rawX);
       if (nearest !== d.hoverIdx) {
         d.hoverIdx = nearest;
         setPreviewIdx(nearest);
         triggerHaptic('dial');
       }
-      setTrackX(rawX);
     };
 
     const onUp = (e: PointerEvent) => {
@@ -236,16 +262,15 @@ export const BottomShutterBar: React.FC<BottomShutterBarProps> = ({
 
       setIsDragging(false);
       setPreviewIdx(null);
-      setEnableTransition(true);
-      setTrackX(getOffsetForIndex(targetIdx));
+      applyTrackTransform(offsetsRef.current[targetIdx] ?? 0, true);
 
       const nextMode = DIAL_MODES[targetIdx]?.id;
-      if (nextMode && nextMode !== dialMode) {
-        onSelectDialMode(nextMode);
+      if (nextMode && nextMode !== dialModeRef.current) {
+        onSelectDialModeRef.current(nextMode);
       }
     };
 
-    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointermove', onMove, { passive: true });
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onUp);
     return () => {
@@ -253,7 +278,7 @@ export const BottomShutterBar: React.FC<BottomShutterBarProps> = ({
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
     };
-  }, [dialMode, findNearestIndex, getOffsetForIndex, onSelectDialMode]);
+  }, [applyTrackTransform, findNearestIndex]);
 
   return (
     <footer
@@ -267,7 +292,8 @@ export const BottomShutterBar: React.FC<BottomShutterBarProps> = ({
         aria-label="Camera Mode Selector — swipe left or right"
         onPointerDown={(e) => {
           if (e.button !== 0 && e.pointerType === 'mouse') return;
-          const startOffset = getOffsetForIndex(activeIdx);
+          measureOffsets();
+          const startOffset = offsetsRef.current[activeIdx] ?? 0;
           dragRef.current = {
             active: true,
             dragging: false,
@@ -291,7 +317,7 @@ export const BottomShutterBar: React.FC<BottomShutterBarProps> = ({
           const step = dominant > 0 ? 1 : -1;
           const nextIdx = Math.max(0, Math.min(DIAL_MODES.length - 1, activeIdx + step));
           if (nextIdx !== activeIdx) {
-            onSelectDialMode(DIAL_MODES[nextIdx].id);
+            onSelectDialModeRef.current(DIAL_MODES[nextIdx].id);
           }
         }}
         className={`relative w-full max-w-lg min-h-[42px] overflow-hidden mode-dial-mask touch-none flex items-center ${
@@ -306,10 +332,7 @@ export const BottomShutterBar: React.FC<BottomShutterBarProps> = ({
 
         <div
           ref={trackRef}
-          className={`relative flex items-end gap-5 sm:gap-7 pt-2.5 pb-1 will-change-transform ${
-            enableTransition ? 'transition-transform duration-[280ms] ease-[cubic-bezier(0.22,1,0.36,1)]' : ''
-          }`}
-          style={{ transform: `translate3d(${trackX}px, 0, 0)` }}
+          className="relative flex items-end gap-5 sm:gap-7 pt-2.5 pb-1 will-change-transform"
         >
           {DIAL_MODES.map((m, idx) => {
             const active = highlightedIdx === idx;
@@ -325,7 +348,7 @@ export const BottomShutterBar: React.FC<BottomShutterBarProps> = ({
                 type="button"
                 onClick={() => {
                   if (performance.now() < suppressClickUntilRef.current) return;
-                  onSelectDialMode(m.id);
+                  onSelectDialModeRef.current(m.id);
                 }}
                 className="flex flex-col items-center justify-center py-1 px-1 cursor-pointer group shrink-0"
               >
@@ -532,4 +555,6 @@ export const BottomShutterBar: React.FC<BottomShutterBarProps> = ({
       </nav>
     </footer>
   );
-};
+});
+
+BottomShutterBar.displayName = 'BottomShutterBar';

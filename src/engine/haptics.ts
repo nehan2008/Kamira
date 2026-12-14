@@ -21,8 +21,19 @@ const WEB_VIBRATION_PATTERNS: Record<HapticFeedbackKind, number | number[]> = {
   error: [12, 32, 12],
 };
 
+let lastRapidHapticAt = 0;
+const RAPID_HAPTIC_COOLDOWN_MS = 32;
+
 export function triggerHaptic(kind: HapticFeedbackKind): void {
   if (typeof window === 'undefined') return;
+
+  if (kind === 'dial' || kind === 'tap') {
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (now - lastRapidHapticAt < RAPID_HAPTIC_COOLDOWN_MS) {
+      return;
+    }
+    lastRapidHapticAt = now;
+  }
 
   try {
     const bridge = (window as unknown as { AndroidBridge?: AndroidHapticBridge }).AndroidBridge;

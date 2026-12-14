@@ -54,7 +54,7 @@ export const PWAInstallButton: React.FC = () => {
                   <Smartphone className="w-4 h-4" />
                 </div>
                 <div>
-                  <h3 className="text-sm font-semibold text-white">Install ASCII.CAM on {isIOS ? 'iPhone / iPad' : 'Android'}</h3>
+                  <h3 className="text-sm font-semibold text-white">Install Kamira on {isIOS ? 'iPhone / iPad' : 'Android'}</h3>
                   <p className="text-[11px] text-zinc-400">Runs full-screen with offline darkroom &amp; camera access</p>
                 </div>
               </div>
@@ -77,7 +77,7 @@ export const PWAInstallButton: React.FC = () => {
                   Scroll down and tap <strong className="text-[#facc15]">Add to Home Screen</strong>.
                 </li>
                 <li>
-                  Launch <strong className="text-white">ASCII.CAM</strong> from your home screen.
+                  Launch <strong className="text-white">Kamira</strong> from your home screen.
                 </li>
               </ol>
             ) : (

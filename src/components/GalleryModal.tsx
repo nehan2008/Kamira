@@ -10,7 +10,7 @@ interface GalleryModalProps {
   onExportMotionStrip: (item: CaptureItem) => void;
 }
 
-export const GalleryModal: React.FC<GalleryModalProps> = ({
+export const GalleryModal: React.FC<GalleryModalProps> = React.memo(({
   open,
   captures,
   onClose,
@@ -220,8 +220,8 @@ export const GalleryModal: React.FC<GalleryModalProps> = ({
                       : item.frames[Math.min(frameIdx, item.frames.length - 1)],
                     item.downloadFilename ||
                       (item.kind === 'video'
-                        ? `ascii-cam-reel-${item.id}.webm`
-                        : `ascii-cam-${item.filmCode}-${item.id}.png`),
+                        ? `kamira-reel-${item.id}.webm`
+                        : `kamira-${item.filmCode}-${item.id}.png`),
                     item.exposureMeta
                   )
                 }
@@ -242,8 +242,8 @@ export const GalleryModal: React.FC<GalleryModalProps> = ({
                     const filename =
                       item.downloadFilename ||
                       (item.kind === 'video'
-                        ? `ascii-cam-reel-${item.id}.webm`
-                        : `ascii-cam-${item.filmCode}-${item.id}.png`);
+                        ? `kamira-reel-${item.id}.webm`
+                        : `kamira-${item.filmCode}-${item.id}.png`);
                     try {
                       const res = await fetch(targetUrl);
                       const blob = await res.blob();
@@ -251,7 +251,7 @@ export const GalleryModal: React.FC<GalleryModalProps> = ({
                         type: blob.type || (item.kind === 'video' ? 'video/webm' : 'image/png'),
                       });
                       if (navigator.canShare?.({ files: [file] })) {
-                        await navigator.share({ title: 'ASCII.CAM', files: [file] });
+                        await navigator.share({ title: 'Kamira', files: [file] });
                         return;
                       }
                     } catch {
@@ -306,4 +306,6 @@ export const GalleryModal: React.FC<GalleryModalProps> = ({
       </div>
     </div>
   );
-};
+});
+
+GalleryModal.displayName = 'GalleryModal';

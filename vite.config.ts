@@ -24,8 +24,8 @@ export default defineConfig(() => {
         ],
         manifest: {
           id: '/',
-          name: 'ASCII.CAM — Vintage Film Lab',
-          short_name: 'ASCII.CAM',
+          name: 'Kamira — Vintage Film Lab',
+          short_name: 'Kamira',
           description:
             'Vintage analog camera workstation with live SLR and Super 8 viewfinders, real-time Retro-Shift film stock modulation, 45+ retro and ASCII filters, and video reel recording.',
           theme_color: '#000000',

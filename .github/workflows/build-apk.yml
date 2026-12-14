@@ -107,25 +107,25 @@ jobs:
           APK_SRC="android/app/build/outputs/apk/release/app-release.apk"
           test -f "$APK_SRC"
           mkdir -p dist-apk
-          cp "$APK_SRC" dist-apk/ASCII.CAM.apk
+          cp "$APK_SRC" dist-apk/Kamira.apk
 
           APKSIGNER_BIN=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
           if [ -z "$APKSIGNER_BIN" ]; then
             echo "::error::apksigner not found"
             exit 1
           fi
-          "$APKSIGNER_BIN" verify --verbose --print-certs dist-apk/ASCII.CAM.apk
+          "$APKSIGNER_BIN" verify --verbose --print-certs dist-apk/Kamira.apk
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.version.outputs.tag_name }}
           target_commitish: ${{ github.sha }}
-          name: "ASCII.CAM ${{ steps.version.outputs.tag_name }}"
+          name: "Kamira ${{ steps.version.outputs.tag_name }}"
           generate_release_notes: true
           draft: false
           prerelease: false
-          files: dist-apk/ASCII.CAM.apk
+          files: dist-apk/Kamira.apk
 
       - name: Clean up temporary keystore
         if: always()

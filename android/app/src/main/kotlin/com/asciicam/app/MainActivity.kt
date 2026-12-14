@@ -394,9 +394,9 @@ class MainActivity : AppCompatActivity() {
                             MediaStore.Images.Media.EXTERNAL_CONTENT_URI
                         }
                         val relDir = if (isVideo) {
-                            "${Environment.DIRECTORY_MOVIES}/ASCII.CAM"
+                            "${Environment.DIRECTORY_MOVIES}/Kamira"
                         } else {
-                            "${Environment.DIRECTORY_PICTURES}/ASCII.CAM"
+                            "${Environment.DIRECTORY_PICTURES}/Kamira"
                         }
                         val values = ContentValues().apply {
                             put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
@@ -417,7 +417,7 @@ class MainActivity : AppCompatActivity() {
                         @Suppress("DEPRECATION")
                         val dir = File(
                             Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
-                            "ASCII.CAM"
+                            "Kamira"
                         )
                         if (!dir.exists()) dir.mkdirs()
                         val outFile = File(dir, safeName)

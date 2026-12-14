@@ -8,15 +8,38 @@ import {
   RetroShiftProfile,
 } from '../types/camera';
 
+const floatScratchPool = new Map<number, Float32Array>();
+const uint8ScratchPool = new Map<number, Uint8ClampedArray>();
+
+export function getFloat32Scratch(slot: number, len: number): Float32Array {
+  let buf = floatScratchPool.get(slot);
+  if (!buf || buf.length < len) {
+    buf = new Float32Array(len);
+    floatScratchPool.set(slot, buf);
+  }
+  return buf;
+}
+
+export function getUint8Scratch(slot: number, len: number): Uint8ClampedArray {
+  let buf = uint8ScratchPool.get(slot);
+  if (!buf || buf.length < len) {
+    buf = new Uint8ClampedArray(len);
+    uint8ScratchPool.set(slot, buf);
+  }
+  return buf;
+}
+
 export function computeSeparableBoxBlur(
   srcArr: Float32Array,
   w: number,
   h: number,
-  radius: number
+  radius: number,
+  outBuf?: Float32Array
 ): Float32Array {
+  const total = w * h;
   const r = Math.max(1, Math.min(28, Math.round(radius)));
-  const temp = new Float32Array(w * h);
-  const out = new Float32Array(w * h);
+  const temp = getFloat32Scratch(0, total);
+  const out = outBuf && outBuf.length >= total ? outBuf : new Float32Array(total);
   const win = r * 2 + 1;
 
   for (let y = 0; y < h; y++) {
@@ -130,6 +153,155 @@ export function applyPhotographicStyle(r: number, g: number, b: number, style: s
       return [r * 1.16 + 8, g * 1.06 + 4, b * 0.82];
     default:
       return [r, g, b];
+  }
+}
+
+export function applyPhotographicStyleInPlace(oData: Uint8ClampedArray, style: string): void {
+  if (style === 'standard') return;
+  const len = oData.length;
+  switch (style) {
+    case 'ip_rich':
+      for (let i = 0; i < len; i += 4) {
+        const r = (oData[i] - 128) * 1.24 + 124;
+        const g = (oData[i + 1] - 128) * 1.24 + 124;
+        const b = (oData[i + 2] - 128) * 1.24 + 122;
+        oData[i] = r < 0 ? 0 : r > 255 ? 255 : r;
+        oData[i + 1] = g < 0 ? 0 : g > 255 ? 255 : g;
+        oData[i + 2] = b < 0 ? 0 : b > 255 ? 255 : b;
+      }
+      return;
+    case 'ip_vibrant':
+      for (let i = 0; i < len; i += 4) {
+        const r0 = oData[i];
+        const g0 = oData[i + 1];
+        const b0 = oData[i + 2];
+        const lum = 0.2126 * r0 + 0.7152 * g0 + 0.0722 * b0;
+        const r = lum + (r0 - lum) * 1.32 + 4;
+        const g = lum + (g0 - lum) * 1.32 + 3;
+        const b = lum + (b0 - lum) * 1.32 + 2;
+        oData[i] = r < 0 ? 0 : r > 255 ? 255 : r;
+        oData[i + 1] = g < 0 ? 0 : g > 255 ? 255 : g;
+        oData[i + 2] = b < 0 ? 0 : b > 255 ? 255 : b;
+      }
+      return;
+    case 'ip_warm':
+      for (let i = 0; i < len; i += 4) {
+        const r = oData[i] * 1.11 + 6;
+        const g = oData[i + 1] * 1.03 + 2;
+        const b = oData[i + 2] * 0.88;
+        oData[i] = r < 0 ? 0 : r > 255 ? 255 : r;
+        oData[i + 1] = g < 0 ? 0 : g > 255 ? 255 : g;
+        oData[i + 2] = b < 0 ? 0 : b > 255 ? 255 : b;
+      }
+      return;
+    case 'ip_cool':
+      for (let i = 0; i < len; i += 4) {
+        const r = oData[i] * 0.9;
+        const g = oData[i + 1] * 1.01 + 2;
+        const b = oData[i + 2] * 1.14 + 6;
+        oData[i] = r < 0 ? 0 : r > 255 ? 255 : r;
+        oData[i + 1] = g < 0 ? 0 : g > 255 ? 255 : g;
+        oData[i + 2] = b < 0 ? 0 : b > 255 ? 255 : b;
+      }
+      return;
+    case 'ip_bw':
+      for (let i = 0; i < len; i += 4) {
+        const lum = 0.2126 * oData[i] + 0.7152 * oData[i + 1] + 0.0722 * oData[i + 2];
+        const bw = (lum - 128) * 1.36 + 128;
+        const c = bw < 0 ? 0 : bw > 255 ? 255 : bw;
+        oData[i] = c;
+        oData[i + 1] = c;
+        oData[i + 2] = c;
+      }
+      return;
+    case 'ip_luminous':
+      for (let i = 0; i < len; i += 4) {
+        const r0 = oData[i];
+        const g0 = oData[i + 1];
+        const b0 = oData[i + 2];
+        const r = r0 * 1.06 + (255 - r0) * 0.08;
+        const g = g0 * 1.06 + (255 - g0) * 0.08;
+        const b = b0 * 1.05 + (255 - b0) * 0.07;
+        oData[i] = r < 0 ? 0 : r > 255 ? 255 : r;
+        oData[i + 1] = g < 0 ? 0 : g > 255 ? 255 : g;
+        oData[i + 2] = b < 0 ? 0 : b > 255 ? 255 : b;
+      }
+      return;
+    case 'ip_dramatic':
+      for (let i = 0; i < len; i += 4) {
+        const r0 = oData[i];
+        const g0 = oData[i + 1];
+        const b0 = oData[i + 2];
+        const lum = 0.2126 * r0 + 0.7152 * g0 + 0.0722 * b0;
+        const base = lum * 0.25;
+        const r = base + ((r0 - 128) * 1.32 + 120) * 0.75;
+        const g = base + ((g0 - 128) * 1.32 + 120) * 0.75;
+        const b = base + ((b0 - 128) * 1.32 + 124) * 0.75;
+        oData[i] = r < 0 ? 0 : r > 255 ? 255 : r;
+        oData[i + 1] = g < 0 ? 0 : g > 255 ? 255 : g;
+        oData[i + 2] = b < 0 ? 0 : b > 255 ? 255 : b;
+      }
+      return;
+    case 'px_realtone':
+      for (let i = 0; i < len; i += 4) {
+        const r0 = oData[i];
+        const g0 = oData[i + 1];
+        const b0 = oData[i + 2];
+        const sw = r0 > g0 && g0 > b0 ? 1.05 : 1.0;
+        const r = r0 * sw + 3;
+        const g = g0 * 1.02 + 2;
+        const b = b0 * 0.98 + 2;
+        oData[i] = r < 0 ? 0 : r > 255 ? 255 : r;
+        oData[i + 1] = g < 0 ? 0 : g > 255 ? 255 : g;
+        oData[i + 2] = b < 0 ? 0 : b > 255 ? 255 : b;
+      }
+      return;
+    case 'px_pop':
+      for (let i = 0; i < len; i += 4) {
+        const r0 = oData[i];
+        const g0 = oData[i + 1];
+        const b0 = oData[i + 2];
+        const lum = 0.2126 * r0 + 0.7152 * g0 + 0.0722 * b0;
+        const r = (lum + (r0 - lum) * 1.28 - 128) * 1.12 + 128;
+        const g = (lum + (g0 - lum) * 1.28 - 128) * 1.12 + 128;
+        const b = (lum + (b0 - lum) * 1.28 - 128) * 1.12 + 128;
+        oData[i] = r < 0 ? 0 : r > 255 ? 255 : r;
+        oData[i + 1] = g < 0 ? 0 : g > 255 ? 255 : g;
+        oData[i + 2] = b < 0 ? 0 : b > 255 ? 255 : b;
+      }
+      return;
+    case 'px_haze':
+      for (let i = 0; i < len; i += 4) {
+        const r = oData[i] * 0.88 + 22;
+        const g = oData[i + 1] * 0.9 + 24;
+        const b = oData[i + 2] * 0.92 + 28;
+        oData[i] = r < 0 ? 0 : r > 255 ? 255 : r;
+        oData[i + 1] = g < 0 ? 0 : g > 255 ? 255 : g;
+        oData[i + 2] = b < 0 ? 0 : b > 255 ? 255 : b;
+      }
+      return;
+    case 'px_noir':
+      for (let i = 0; i < len; i += 4) {
+        const lum = 0.2126 * oData[i] + 0.7152 * oData[i + 1] + 0.0722 * oData[i + 2];
+        const n = (lum - 128) * 1.48 + 124;
+        const r = n * 0.98;
+        const g = n * 0.99;
+        const b = n * 1.03;
+        oData[i] = r < 0 ? 0 : r > 255 ? 255 : r;
+        oData[i + 1] = g < 0 ? 0 : g > 255 ? 255 : g;
+        oData[i + 2] = b < 0 ? 0 : b > 255 ? 255 : b;
+      }
+      return;
+    case 'px_golden':
+      for (let i = 0; i < len; i += 4) {
+        const r = oData[i] * 1.16 + 8;
+        const g = oData[i + 1] * 1.06 + 4;
+        const b = oData[i + 2] * 0.82;
+        oData[i] = r < 0 ? 0 : r > 255 ? 255 : r;
+        oData[i + 1] = g < 0 ? 0 : g > 255 ? 255 : g;
+        oData[i + 2] = b < 0 ? 0 : b > 255 ? 255 : b;
+      }
+      return;
   }
 }
 
@@ -315,26 +487,32 @@ export function applyStudioGradingAndDetail(
     D.nrColor > 0;
 
   if (hasDetail) {
-    const lum = new Float32Array(total);
+    const lum = getFloat32Scratch(1, total);
     for (let i = 0, p = 0; i < oData.length; i += 4, p++) {
       lum[p] = 0.2126 * oData[i] + 0.7152 * oData[i + 1] + 0.0722 * oData[i + 2];
     }
-    const blurFine = computeSeparableBoxBlur(lum, workW, workH, 1);
-    const blurMed = D.texture !== 0 || D.nrLum > 0 ? computeSeparableBoxBlur(lum, workW, workH, 3) : blurFine;
-    const blurBroad = D.clarity !== 0 || D.dehaze !== 0 ? computeSeparableBoxBlur(lum, workW, workH, 10) : blurMed;
+    const blurFine = computeSeparableBoxBlur(lum, workW, workH, 1, getFloat32Scratch(2, total));
+    const blurMed =
+      D.texture !== 0 || D.nrLum > 0
+        ? computeSeparableBoxBlur(lum, workW, workH, 3, getFloat32Scratch(3, total))
+        : blurFine;
+    const blurBroad =
+      D.clarity !== 0 || D.dehaze !== 0
+        ? computeSeparableBoxBlur(lum, workW, workH, 10, getFloat32Scratch(4, total))
+        : blurMed;
 
     let cbBlur: Float32Array | null = null;
     let crBlur: Float32Array | null = null;
     if (D.nrColor > 0) {
-      const cbArr = new Float32Array(total);
-      const crArr = new Float32Array(total);
+      const cbArr = getFloat32Scratch(5, total);
+      const crArr = getFloat32Scratch(6, total);
       for (let i = 0, p = 0; i < oData.length; i += 4, p++) {
         cbArr[p] = oData[i + 2] - lum[p];
         crArr[p] = oData[i] - lum[p];
       }
       const cRad = Math.max(1, Math.round(1 + (D.nrColor / 100) * 3));
-      cbBlur = computeSeparableBoxBlur(cbArr, workW, workH, cRad);
-      crBlur = computeSeparableBoxBlur(crArr, workW, workH, cRad);
+      cbBlur = computeSeparableBoxBlur(cbArr, workW, workH, cRad, getFloat32Scratch(7, total));
+      crBlur = computeSeparableBoxBlur(crArr, workW, workH, cRad, getFloat32Scratch(8, total));
     }
 
     const sharpGain = (effSharp / 100) * 1.15;
@@ -403,18 +581,18 @@ export function applyStudioGradingAndDetail(
   const effBlurMode = FX.blur.on ? FX.blur.mode : focusMode === 'soft' ? 'radial' : 'uniform';
 
   if (effBlurAmt > 0) {
-    const rArr = new Float32Array(total);
-    const gArr = new Float32Array(total);
-    const bArr = new Float32Array(total);
+    const rArr = getFloat32Scratch(9, total);
+    const gArr = getFloat32Scratch(10, total);
+    const bArr = getFloat32Scratch(11, total);
     for (let p = 0, i = 0; p < total; p++, i += 4) {
       rArr[p] = oData[i];
       gArr[p] = oData[i + 1];
       bArr[p] = oData[i + 2];
     }
     const rad = Math.max(1, Math.round((effBlurAmt / 100) * 10));
-    const rb = computeSeparableBoxBlur(rArr, workW, workH, rad);
-    const gb = computeSeparableBoxBlur(gArr, workW, workH, rad);
-    const bb = computeSeparableBoxBlur(bArr, workW, workH, rad);
+    const rb = computeSeparableBoxBlur(rArr, workW, workH, rad, getFloat32Scratch(12, total));
+    const gb = computeSeparableBoxBlur(gArr, workW, workH, rad, getFloat32Scratch(13, total));
+    const bb = computeSeparableBoxBlur(bArr, workW, workH, rad, getFloat32Scratch(14, total));
     const cx = focusPoint.x;
     const cy = focusPoint.y;
     const aspect = Math.min(1.25, Math.max(0.8, workW / Math.max(1, workH)));
@@ -436,7 +614,8 @@ export function applyStudioGradingAndDetail(
   }
 
   if (FX.ca.on && FX.ca.amount > 0) {
-    const copy = new Uint8ClampedArray(oData);
+    const copy = getUint8Scratch(1, oData.length);
+    copy.set(oData);
     const maxShift = (FX.ca.amount / 100) * Math.max(2, workW * 0.022);
     for (let y = 0; y < workH; y++) {
       const vn = (y / workH - 0.5) * 2;
@@ -596,7 +775,8 @@ export function applyRetroShiftPixelPass(
   }
 
   if (profile === 'vhs_magnetics') {
-    const copy = new Uint8ClampedArray(oData);
+    const copy = getUint8Scratch(2, oData.length);
+    copy.set(oData);
     const chromaShift = Math.max(1, Math.round((2 + Math.sin(t * 2.4) * 2.5) * amt));
     const headBandY = ((t * 0.22) % 1);
     for (let y = 0; y < workH; y++) {

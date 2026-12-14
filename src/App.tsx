@@ -35,6 +35,7 @@ import {
 } from './types/camera';
 import {
   applyPhotographicStyle,
+  applyPhotographicStyleInPlace,
   applyRetroShiftPixelPass,
   applyStudioGradingAndDetail,
 } from './engine/colorAndGrading';
@@ -336,7 +337,19 @@ export default function App() {
     inFlight: boolean;
     pending: number | null;
     lastApplied: number | null;
-  }>({ inFlight: false, pending: null, lastApplied: null });
+    nextAllowedAt: number;
+    trailingTimer: ReturnType<typeof setTimeout> | null;
+  }>({ inFlight: false, pending: null, lastApplied: null, nextAllowedAt: 0, trailingTimer: null });
+  const zoomListenersRef = useRef<Set<(zoom: number, continuous: boolean) => void>>(new Set());
+  const lastNotifiedVcamZoomRef = useRef<number>(1.0);
+  const lastCanvasLayoutRef = useRef<{ cssW: number; cssH: number; bufW: number; bufH: number }>({
+    cssW: 0,
+    cssH: 0,
+    bufW: 0,
+    bufH: 0,
+  });
+  const lastAppliedCinemaFpsRef = useRef<number | null>(null);
+  const cinemaApplyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const liveZoomRef = useRef<number>(pro.zoom);
   const liveZoomActiveRef = useRef<boolean>(false);
   const pinchTouchRef = useRef<{
@@ -695,6 +708,22 @@ export default function App() {
     const bufW = Math.max(80, Math.round(cssW * dpr));
     const bufH = Math.max(80, Math.round(cssH * dpr));
 
+    const prevLayout = lastCanvasLayoutRef.current;
+    if (
+      prevLayout.cssW === cssW &&
+      prevLayout.cssH === cssH &&
+      prevLayout.bufW === bufW &&
+      prevLayout.bufH === bufH &&
+      out.width === bufW &&
+      out.height === bufH
+    ) {
+      return;
+    }
+    prevLayout.cssW = cssW;
+    prevLayout.cssH = cssH;
+    prevLayout.bufW = bufW;
+    prevLayout.bufH = bufH;
+
     out.style.width = `${cssW}px`;
     out.style.height = `${cssH}px`;
     if (out.width !== bufW || out.height !== bufH) {
@@ -735,8 +764,7 @@ export default function App() {
         prev.lockId === ft.lock.id &&
         prev.lost === ft.lock.lost &&
         prev.tracksCount === ft.tracks.length &&
-        prev.pinchEngaged === ft.pinch.engaged &&
-        prev.zoom === nextZoom
+        prev.pinchEngaged === ft.pinch.engaged
       ) {
         return prev;
       }
@@ -1047,6 +1075,15 @@ export default function App() {
       setHwZoomBounds({ supported: false, min: 1, max: 1 });
       zoomQueueRef.current.pending = null;
       zoomQueueRef.current.lastApplied = null;
+      if (zoomQueueRef.current.trailingTimer) {
+        clearTimeout(zoomQueueRef.current.trailingTimer);
+        zoomQueueRef.current.trailingTimer = null;
+      }
+      lastAppliedCinemaFpsRef.current = null;
+      if (cinemaApplyTimerRef.current) {
+        clearTimeout(cinemaApplyTimerRef.current);
+        cinemaApplyTimerRef.current = null;
+      }
       resetTrackingPipeline();
       if (engineRef.current.inputType === 'webcam' || nextStatus === 'photo') {
         engineRef.current.inputType = nextStatus === 'photo' ? 'image' : 'idle';
@@ -1146,6 +1183,12 @@ export default function App() {
           if (caps.zoom && caps.zoom.max > caps.zoom.min) {
             const zMin = caps.zoom.min || 1;
             const zMax = caps.zoom.max || 1;
+            const curSettings = track.getSettings?.() as (MediaTrackSettings & { zoom?: number }) | undefined;
+            const initHwZoom =
+              typeof curSettings?.zoom === 'number' && Number.isFinite(curSettings.zoom)
+                ? curSettings.zoom
+                : zMin;
+            zoomQueueRef.current.lastApplied = initHwZoom;
             engineRef.current.hardwareZoom = {
               supported: true,
               min: zMin,
@@ -1288,7 +1331,23 @@ export default function App() {
     await startLiveWebcam(next);
   }, [facingMode, resetTrackingPipeline, startLiveWebcam]);
 
-  const scheduleHardwareZoomApply = useCallback((targetZoom: number) => {
+  const subscribeLiveZoom = useCallback(
+    (listener: (nextZoom: number, continuous: boolean) => void) => {
+      zoomListenersRef.current.add(listener);
+      return () => {
+        zoomListenersRef.current.delete(listener);
+      };
+    },
+    []
+  );
+
+  const notifyZoomListeners = useCallback((nextZoom: number, continuous: boolean) => {
+    for (const fn of zoomListenersRef.current) {
+      fn(nextZoom, continuous);
+    }
+  }, []);
+
+  const scheduleHardwareZoomApply = useCallback((targetZoom: number, immediate = false) => {
     if (
       engineRef.current.inputType !== 'webcam' ||
       !webcamStreamRef.current ||
@@ -1306,9 +1365,9 @@ export default function App() {
       return;
     }
     q.pending = hwTarget;
-    if (q.inFlight) return;
 
     const flush = async () => {
+      if (q.inFlight) return;
       q.inFlight = true;
       try {
         while (q.pending !== null) {
@@ -1329,7 +1388,29 @@ export default function App() {
         q.inFlight = false;
       }
     };
-    void flush();
+
+    const now = performance.now();
+    if (immediate) {
+      if (q.trailingTimer) {
+        clearTimeout(q.trailingTimer);
+        q.trailingTimer = null;
+      }
+      q.nextAllowedAt = now + 135;
+      void flush();
+      return;
+    }
+
+    if (now >= q.nextAllowedAt && !q.inFlight) {
+      q.nextAllowedAt = now + 135;
+      void flush();
+    } else if (!q.trailingTimer) {
+      const delay = Math.max(24, q.nextAllowedAt - now);
+      q.trailingTimer = setTimeout(() => {
+        q.trailingTimer = null;
+        q.nextAllowedAt = performance.now() + 135;
+        if (q.pending !== null) void flush();
+      }, delay);
+    }
   }, []);
 
   const handleContinuousZoom = useCallback(
@@ -1341,9 +1422,11 @@ export default function App() {
         const clamped = clamp(Number(newZoom) || 1.0, zMin, zMax);
         const base = Math.max(1.0, ft.vcam.base);
         ft.vcam.user = clamp(clamped / base, zMin / base, zMax / base);
+        liveZoomActiveRef.current = isContinuous;
         liveZoomRef.current = clamped;
-        setLiveZoom(clamped);
+        notifyZoomListeners(clamped, isContinuous);
         if (!isContinuous) {
+          setLiveZoom(clamped);
           syncTrackingHudNow();
         }
         return;
@@ -1362,15 +1445,16 @@ export default function App() {
 
       liveZoomActiveRef.current = isContinuous;
       liveZoomRef.current = z;
-      engineRef.current.pro = { ...engineRef.current.pro, zoom: z };
-      setLiveZoom(z);
-      scheduleHardwareZoomApply(z);
+      engineRef.current.pro.zoom = z;
+      notifyZoomListeners(z, isContinuous);
+      scheduleHardwareZoomApply(z, !isContinuous);
 
       if (!isContinuous) {
+        setLiveZoom(z);
         setPro((p) => (Math.abs(p.zoom - z) < 0.005 ? p : { ...p, zoom: z }));
       }
     },
-    [scheduleHardwareZoomApply, syncTrackingHudNow]
+    [notifyZoomListeners, scheduleHardwareZoomApply, syncTrackingHudNow]
   );
 
   const setZoomLevel = useCallback(
@@ -1665,12 +1749,7 @@ export default function App() {
     const total = w * h;
 
     if (eng.style !== 'standard' && eng.mode !== 'original') {
-      for (let p = 0, i = 0; p < total; p++, i += 4) {
-        const [r, g, b] = applyPhotographicStyle(data[i], data[i + 1], data[i + 2], eng.style);
-        data[i] = r < 0 ? 0 : r > 255 ? 255 : r;
-        data[i + 1] = g < 0 ? 0 : g > 255 ? 255 : g;
-        data[i + 2] = b < 0 ? 0 : b > 255 ? 255 : b;
-      }
+      applyPhotographicStyleInPlace(data, eng.style);
     }
 
     const effLight = eng.hdrEnabled
@@ -1849,15 +1928,21 @@ export default function App() {
       const track = webcamStreamRef.current.getVideoTracks()[0];
       if (!track?.applyConstraints) return;
       const targetFps = targetDial === 'slomo' ? 60 : targetDial === 'video' ? fps : 30;
-      try {
-        await track.applyConstraints({ frameRate: { ideal: targetFps } });
-      } catch {
-        // browser/camera may lock sensor framerate
+      if (lastAppliedCinemaFpsRef.current !== targetFps) {
+        lastAppliedCinemaFpsRef.current = targetFps;
+        try {
+          await track.applyConstraints({ frameRate: { ideal: targetFps } });
+        } catch {
+          // browser/camera may lock sensor framerate
+        }
       }
-      // Preserve Auto Exposure + EV compensation (or user AE Lock) across Photo/Video mode switches;
-      // never force exposureMode:'manual' on mode switch unless manual shutter or AE Lock is active.
+      // Only re-apply exposure constraints if EV bias, AE Lock, or manual shutter is active
       const caps = engineRef.current.exposureCaps;
-      if (getEffectiveEvRange(caps).supported || aeLockedRef.current) {
+      const needsExposureSync =
+        aeLockedRef.current ||
+        Math.abs(cameraEvRef.current) >= 0.05 ||
+        engineRef.current.pro.longExposure.duration !== 'auto';
+      if (needsExposureSync && (getEffectiveEvRange(caps).supported || aeLockedRef.current)) {
         scheduleHardwareExposureApply(cameraEvRef.current, aeLockedRef.current);
       }
     },
@@ -3089,6 +3174,7 @@ export default function App() {
     executeImmediateShutterCapture,
     getSourceDims,
     getTargetAspect,
+    notifyZoomListeners,
     startLiveWebcam,
     stopLiveWebcam,
     releaseWebcamStream,
@@ -3100,6 +3186,7 @@ export default function App() {
     executeImmediateShutterCapture,
     getSourceDims,
     getTargetAspect,
+    notifyZoomListeners,
     startLiveWebcam,
     stopLiveWebcam,
     releaseWebcamStream,
@@ -3273,6 +3360,15 @@ export default function App() {
             if (now - ft.lastHudSyncAt >= 100) {
               ft.lastHudSyncAt = now;
               syncTrackingHudNow();
+              if (
+                ft.lock.active &&
+                !pinchTouchRef.current.active &&
+                !liveZoomActiveRef.current &&
+                Math.abs(ft.vcam.zoom - lastNotifiedVcamZoomRef.current) >= 0.03
+              ) {
+                lastNotifiedVcamZoomRef.current = ft.vcam.zoom;
+                loopDepsRef.current.notifyZoomListeners(ft.vcam.zoom, true);
+              }
             }
 
             const vcamOwnsCrop =
@@ -3301,11 +3397,12 @@ export default function App() {
               cropX = clamp(vc.x + (vc.w - cropW) * 0.5, 0, Math.max(0, sw - cropW));
               cropY = clamp(vc.y + (vc.h - cropH) * 0.5, 0, Math.max(0, sh - cropH));
             } else {
-              const activeZoom = liveZoomActiveRef.current ? liveZoomRef.current : eng.pro.zoom;
+              const activeZoom = liveZoomRef.current;
               const isCenteredAnchor = Math.hypot(fc.anchorX - 0.5, fc.anchorY - 0.5) <= 0.08;
+              const appliedHwZoom = zoomQueueRef.current.lastApplied ?? 1.0;
               const hwCovered =
                 eng.inputType === 'webcam' && eng.hardwareZoom.supported && isCenteredAnchor
-                  ? clamp(activeZoom, eng.hardwareZoom.min, eng.hardwareZoom.max)
+                  ? clamp(appliedHwZoom, eng.hardwareZoom.min, eng.hardwareZoom.max)
                   : 1.0;
               const digitalZoom = Math.max(1.0, activeZoom / Math.max(0.1, hwCovered));
               cropW = baseCropW / digitalZoom;
@@ -3492,10 +3589,13 @@ export default function App() {
             let lumAccum = 0;
             let lumSamples = 0;
 
-            if (!useEyeWarp && (eng.style === 'standard' || eng.mode === 'original')) {
+            if (!useEyeWarp) {
               oData.set(sData);
-              for (let i = 0; i < sData.length; i += 64) {
-                lumAccum += 0.299 * sData[i] + 0.587 * sData[i + 1] + 0.114 * sData[i + 2];
+              if (eng.style !== 'standard' && eng.mode !== 'original') {
+                applyPhotographicStyleInPlace(oData, eng.style);
+              }
+              for (let i = 0; i < oData.length; i += 64) {
+                lumAccum += 0.299 * oData[i] + 0.587 * oData[i + 1] + 0.114 * oData[i + 2];
                 lumSamples++;
               }
             } else {
@@ -3508,22 +3608,20 @@ export default function App() {
                   let su = u;
                   let sv = v;
 
-                  if (useEyeWarp) {
-                    const warpEye = (cx: number, cy: number) => {
-                      const dx = u - cx;
-                      const dy = (v - cy) * 1.35;
-                      const d = Math.hypot(dx, dy);
-                      if (d < eyeRadiusWork) {
-                        const falloff = Math.cos((d / eyeRadiusWork) * Math.PI * 0.5);
-                        const w2 = falloff * falloff;
-                        su -= gazeAmpX * w2;
-                        sv -= gazeAmpY * w2;
-                        if (E.blink > 0.01) sv = cy + (sv - cy) / Math.max(0.08, 1 - E.blink * 0.88 * w2);
-                      }
-                    };
-                    warpEye(eyeLxWork, eyeLyWork);
-                    warpEye(eyeRxWork, eyeRyWork);
-                  }
+                  const warpEye = (cx: number, cy: number) => {
+                    const dx = u - cx;
+                    const dy = (v - cy) * 1.35;
+                    const d = Math.hypot(dx, dy);
+                    if (d < eyeRadiusWork) {
+                      const falloff = Math.cos((d / eyeRadiusWork) * Math.PI * 0.5);
+                      const w2 = falloff * falloff;
+                      su -= gazeAmpX * w2;
+                      sv -= gazeAmpY * w2;
+                      if (E.blink > 0.01) sv = cy + (sv - cy) / Math.max(0.08, 1 - E.blink * 0.88 * w2);
+                    }
+                  };
+                  warpEye(eyeLxWork, eyeLyWork);
+                  warpEye(eyeRxWork, eyeRyWork);
 
                   const sx = Math.max(0, Math.min(workW - 1, Math.round(su * (workW - 1))));
                   const sy = Math.max(0, Math.min(workH - 1, Math.round(sv * (workH - 1))));
@@ -3663,8 +3761,12 @@ export default function App() {
               }
             }
 
-            // Sample Motion Photo pre-shutter frames strictly when in MOTION PHOTO mode
-            const motionBuffering = eng.dialMode === 'motion_photo' && !eng.isRecording;
+            // Sample Motion Photo pre-shutter frames strictly when in MOTION PHOTO mode (skip during active zoom/pinch gestures)
+            const motionBuffering =
+              eng.dialMode === 'motion_photo' &&
+              !eng.isRecording &&
+              !liveZoomActiveRef.current &&
+              !pinchTouchRef.current.active;
             if (motionBuffering && now - eng.lastRingSample >= 160) {
               eng.lastRingSample = now;
               const tc = thumbCanvasRef.current;
@@ -3994,81 +4096,122 @@ export default function App() {
     showToast(`ISO ${rounded}`);
   };
 
-  const handleSelectDialMode = (nextDial: CameraDialMode) => {
-    if (nextDial === dialMode) return;
-    triggerHaptic('dial');
-    if (isRecording) stopVideoRecording();
-    if (engineRef.current.computational.leActive) cancelLongExposure();
-    if (panoStitcherRef.current.active) cancelPanorama();
-    if (
-      dialMode === 'timed_burst' &&
-      tbStatusRef.current !== 'idle' &&
-      tbStatusRef.current !== 'completed' &&
-      tbStatusRef.current !== 'error'
-    ) {
-      if (tbStatusRef.current === 'countdown') {
-        clearTimedBurstTimers();
-        setTbStatus('idle');
-      } else if (tbSessionRef.current) {
-        pauseTimedBurstCapture();
-        setTbStopDialogOpen(true);
-        return;
+  const handleSelectDialMode = useCallback(
+    (nextDial: CameraDialMode) => {
+      const prevDial = engineRef.current.dialMode;
+      if (nextDial === prevDial) return;
+      triggerHaptic('dial');
+      if (engineRef.current.isRecording) stopVideoRecording();
+      if (engineRef.current.computational.leActive) cancelLongExposure();
+      if (panoStitcherRef.current.active) cancelPanorama();
+      if (
+        prevDial === 'timed_burst' &&
+        tbStatusRef.current !== 'idle' &&
+        tbStatusRef.current !== 'completed' &&
+        tbStatusRef.current !== 'error'
+      ) {
+        if (tbStatusRef.current === 'countdown') {
+          clearTimedBurstTimers();
+          setTbStatus('idle');
+        } else if (tbSessionRef.current) {
+          pauseTimedBurstCapture();
+          setTbStopDialogOpen(true);
+          return;
+        }
       }
-    }
 
-    setDialMode(nextDial);
-    if (nextDial === 'video' || nextDial === 'slomo' || nextDial === 'timelapse') {
-      setCaptureKind('video');
-      void applyCinemaTrackConstraints(nextDial, pro.cinemaVideo.fps, pro.cinemaVideo.shutterAngle);
-      showToast(
-        nextDial === 'timelapse'
-          ? `Time-Lapse Mode (${pro.cinemaVideo.timelapseIntervalSec}s)`
-          : nextDial === 'slomo'
-          ? `Slo-Mo Mode (${pro.cinemaVideo.slomoSpeed}×)`
-          : `Pro Video (${pro.cinemaVideo.fps}fps · ${pro.cinemaVideo.shutterAngle}°)`
-      );
-    } else if (nextDial === 'timed_burst') {
-      setCaptureKind('photo');
-      if (cameraActive && (getEffectiveEvRange(engineRef.current.exposureCaps).supported || aeLockedRef.current)) {
-        scheduleHardwareExposureApply(cameraEvRef.current, aeLockedRef.current);
+      if (cinemaApplyTimerRef.current) {
+        clearTimeout(cinemaApplyTimerRef.current);
+        cinemaApplyTimerRef.current = null;
       }
-      showToast(
-        `Timed Burst (${tbConfig.intervalSec}s · ${tbConfig.unlimited ? 'Unlimited' : `${tbConfig.frameCount}f`} · ${tbConfig.playbackFps}fps)`
-      );
-    } else if (nextDial === 'motion_photo') {
-      setCaptureKind('photo');
-      if (cameraActive && (getEffectiveEvRange(engineRef.current.exposureCaps).supported || aeLockedRef.current)) {
-        scheduleHardwareExposureApply(cameraEvRef.current, aeLockedRef.current);
-      }
-      showToast('Motion Photo On');
-    } else if (nextDial === 'pano') {
-      setCaptureKind('photo');
-      if (cameraActive && (getEffectiveEvRange(engineRef.current.exposureCaps).supported || aeLockedRef.current)) {
-        scheduleHardwareExposureApply(cameraEvRef.current, aeLockedRef.current);
-      }
-      showToast('Panorama Mode');
-    } else {
-      setCaptureKind('photo');
-      if (cameraActive && (getEffectiveEvRange(engineRef.current.exposureCaps).supported || aeLockedRef.current)) {
-        scheduleHardwareExposureApply(cameraEvRef.current, aeLockedRef.current);
-      }
-      showToast('Photo Mode');
-    }
-  };
 
-  const cycleFlashMode = () => {
-    const seq: FlashMode[] = ['off', 'auto', 'on'];
-    const next = seq[(seq.indexOf(flashMode) + 1) % seq.length];
-    setFlashMode(next);
-    showToast(`Flash: ${next.toUpperCase()}`);
-  };
+      const wasCinema = prevDial === 'video' || prevDial === 'slomo' || prevDial === 'timelapse';
+      const isCinema = nextDial === 'video' || nextDial === 'slomo' || nextDial === 'timelapse';
 
-  const selectFilmMode = (id: string) => {
-    setActivePresetId(null);
-    const meta = FILTER_CATALOG.find((f) => f.id === id);
-    setMode(meta ? id : 'original');
-    if (meta) showToast(meta.label);
-  };
+      engineRef.current.dialMode = nextDial;
+      setDialMode(nextDial);
+
+      if (isCinema) {
+        setCaptureKind('video');
+        const cinemaFps = engineRef.current.pro.cinemaVideo.fps;
+        const cinemaAngle = engineRef.current.pro.cinemaVideo.shutterAngle;
+        // Defer hardware track constraint update briefly so horizontal dial snap animation never hitches
+        cinemaApplyTimerRef.current = setTimeout(() => {
+          cinemaApplyTimerRef.current = null;
+          void applyCinemaTrackConstraints(nextDial, cinemaFps, cinemaAngle);
+        }, 60);
+        showToast(
+          nextDial === 'timelapse'
+            ? `Time-Lapse Mode (${engineRef.current.pro.cinemaVideo.timelapseIntervalSec}s)`
+            : nextDial === 'slomo'
+            ? `Slo-Mo Mode (${engineRef.current.pro.cinemaVideo.slomoSpeed}×)`
+            : `Pro Video (${cinemaFps}fps · ${cinemaAngle}°)`
+        );
+      } else {
+        setCaptureKind('photo');
+        // Restore 30fps or active EV only when transitioning out of Cinema or when custom exposure is active
+        const hasCustomExposure =
+          aeLockedRef.current ||
+          Math.abs(cameraEvRef.current) >= 0.05 ||
+          engineRef.current.pro.longExposure.duration !== 'auto';
+        if (wasCinema && engineRef.current.inputType === 'webcam') {
+          const cinemaAngle = engineRef.current.pro.cinemaVideo.shutterAngle;
+          cinemaApplyTimerRef.current = setTimeout(() => {
+            cinemaApplyTimerRef.current = null;
+            void applyCinemaTrackConstraints(nextDial, 30, cinemaAngle);
+          }, 60);
+        } else if (
+          hasCustomExposure &&
+          engineRef.current.inputType === 'webcam' &&
+          (getEffectiveEvRange(engineRef.current.exposureCaps).supported || aeLockedRef.current)
+        ) {
+          scheduleHardwareExposureApply(cameraEvRef.current, aeLockedRef.current);
+        }
+
+        if (nextDial === 'timed_burst') {
+          const cfg = tbConfigRef.current;
+          showToast(
+            `Timed Burst (${cfg.intervalSec}s · ${cfg.unlimited ? 'Unlimited' : `${cfg.frameCount}f`} · ${cfg.playbackFps}fps)`
+          );
+        } else if (nextDial === 'motion_photo') {
+          showToast('Motion Photo On');
+        } else if (nextDial === 'pano') {
+          showToast('Panorama Mode');
+        } else {
+          showToast('Photo Mode');
+        }
+      }
+    },
+    [
+      applyCinemaTrackConstraints,
+      cancelLongExposure,
+      cancelPanorama,
+      clearTimedBurstTimers,
+      pauseTimedBurstCapture,
+      scheduleHardwareExposureApply,
+      showToast,
+      stopVideoRecording,
+    ]
+  );
+
+  const cycleFlashMode = useCallback(() => {
+    setFlashMode((prev) => {
+      const seq: FlashMode[] = ['off', 'auto', 'on'];
+      const next = seq[(seq.indexOf(prev) + 1) % seq.length];
+      showToast(`Flash: ${next.toUpperCase()}`);
+      return next;
+    });
+  }, [showToast]);
+
+  const selectFilmMode = useCallback(
+    (id: string) => {
+      setActivePresetId(null);
+      const meta = FILTER_CATALOG.find((f) => f.id === id);
+      setMode(meta ? id : 'original');
+      if (meta) showToast(meta.label);
+    },
+    [showToast]
+  );
 
   const applyCameraPreset = (preset: CameraPresetDefinition) => {
 
@@ -4346,26 +4489,77 @@ export default function App() {
     showToast('Camera reset to Default');
   };
 
-  const toggleHdrMode = () => {
+  const toggleHdrMode = useCallback(() => {
     setHdrEnabled((v) => {
       const next = !v;
       showToast(next ? 'HDR On' : 'HDR Off');
       return next;
     });
-  };
+  }, [showToast]);
 
-  const cycleTimerMode = () => {
-    const seq = [0, 3, 5, 10];
-    const next = seq[(seq.indexOf(pro.timerSec) + 1) % seq.length];
-    setPro((p) => ({ ...p, timerSec: next }));
-    showToast(next === 0 ? 'Timer: Off' : `Timer: ${next}s`);
-  };
+  const cycleTimerMode = useCallback(() => {
+    setPro((p) => {
+      const seq = [0, 3, 5, 10];
+      const next = seq[(seq.indexOf(p.timerSec) + 1) % seq.length];
+      showToast(next === 0 ? 'Timer: Off' : `Timer: ${next}s`);
+      return { ...p, timerSec: next };
+    });
+  }, [showToast]);
 
-  const stepFilmMode = (delta: number) => {
-    const idx = Math.max(0, FILTER_CATALOG.findIndex((f) => f.id === mode));
-    const next = FILTER_CATALOG[(idx + delta + FILTER_CATALOG.length) % FILTER_CATALOG.length];
-    selectFilmMode(next.id);
-  };
+  const handleUploadClick = useCallback(() => {
+    fileInputRef.current?.click();
+  }, []);
+
+  const handleSavePng = useCallback(() => {
+    if (engineRef.current.inputType === 'idle') {
+      showToast('Allow camera access or import a photo first');
+      return;
+    }
+    if (captureCanvasRef.current) {
+      renderCleanExportFrame(captureCanvasRef.current);
+      void downloadAsset(
+        captureCanvasRef.current,
+        `kamira-${engineRef.current.mode}-${Date.now()}.png`,
+        buildCurrentExposureMeta()
+      );
+    }
+  }, [buildCurrentExposureMeta, downloadAsset, renderCleanExportFrame, showToast]);
+
+  const handleOpenGallery = useCallback(() => setGalleryOpen(true), []);
+  const handleCloseGallery = useCallback(() => setGalleryOpen(false), []);
+  const handleCloseFilters = useCallback(() => setFilterCarouselOpen(false), []);
+  const handleOpenFilters = useCallback(() => {
+    setActiveDrawer('none');
+    setFilterCarouselOpen((v) => !v);
+  }, []);
+  const handleOpenTimedBurstSettings = useCallback(() => {
+    setActiveDrawer('none');
+    setFilterCarouselOpen(false);
+    setTbSettingsOpen(true);
+  }, []);
+  const handleToggleOptics = useCallback(() => {
+    setFilterCarouselOpen(false);
+    setActiveDrawer((d) => (d === 'optics' ? 'none' : 'optics'));
+  }, []);
+  const handleToggleDarkroom = useCallback(() => {
+    setFilterCarouselOpen(false);
+    setDarkroomTab('filters');
+    setDarkroomTabNonce((n) => n + 1);
+    setActiveDrawer((d) => (d === 'darkroom' ? 'none' : 'darkroom'));
+  }, []);
+  const handleTogglePresets = useCallback(() => {
+    setFilterCarouselOpen(false);
+    setActiveDrawer((d) => (d === 'presets' ? 'none' : 'presets'));
+  }, []);
+
+  const stepFilmMode = useCallback(
+    (delta: number) => {
+      const idx = Math.max(0, FILTER_CATALOG.findIndex((f) => f.id === mode));
+      const next = FILTER_CATALOG[(idx + delta + FILTER_CATALOG.length) % FILTER_CATALOG.length];
+      selectFilmMode(next.id);
+    },
+    [mode, selectFilmMode]
+  );
 
   const autoCalibrateSubject = () => {
     if (srcCanvasRef.current) {
@@ -4437,22 +4631,9 @@ export default function App() {
         onToggleDebug={toggleDebugOverlayMode}
         onToggleHdr={toggleHdrMode}
         onCycleTimer={cycleTimerMode}
-        onUploadClick={() => fileInputRef.current?.click()}
+        onUploadClick={handleUploadClick}
         onFlipCamera={flipCameraLens}
-        onSavePng={() => {
-          if (engineRef.current.inputType === 'idle') {
-            showToast('Allow camera access or import a photo first');
-            return;
-          }
-          if (captureCanvasRef.current) {
-            renderCleanExportFrame(captureCanvasRef.current);
-            downloadAsset(
-              captureCanvasRef.current,
-              `ascii-cam-${mode}-${Date.now()}.png`,
-              buildCurrentExposureMeta()
-            );
-          }
-        }}
+        onSavePng={handleSavePng}
       />
 
       {/* FULL-WIDTH UNOBSTRUCTED VIEWFINDER PREVIEW */}
@@ -5074,6 +5255,7 @@ export default function App() {
               shortcuts={pro.zoomShortcuts}
               hwZoomSupported={cameraActive && hwZoomSupported}
               isPinching={pinchGestureActive}
+              subscribeZoom={subscribeLiveZoom}
               onZoomChange={handleContinuousZoom}
             />
 
@@ -5365,7 +5547,7 @@ export default function App() {
         open={filterCarouselOpen}
         mode={mode}
         onSelectMode={selectFilmMode}
-        onClose={() => setFilterCarouselOpen(false)}
+        onClose={handleCloseFilters}
       />
 
       {/* BOTTOM CLASSIC IPHONE 6 SHUTTER, CENTERED MODE DIAL & ENTRY LINKS */}
@@ -5394,38 +5576,20 @@ export default function App() {
         activePanel={activeBottomPanel}
         onSelectDialMode={handleSelectDialMode}
         onShutterAction={handleShutterAction}
-        onOpenGallery={() => setGalleryOpen(true)}
-        onOpenFilters={() => {
-          setActiveDrawer('none');
-          setFilterCarouselOpen((v) => !v);
-        }}
-        onOpenTimedBurstSettings={() => {
-          setActiveDrawer('none');
-          setFilterCarouselOpen(false);
-          setTbSettingsOpen(true);
-        }}
-        onToggleOptics={() => {
-          setFilterCarouselOpen(false);
-          setActiveDrawer((d) => (d === 'optics' ? 'none' : 'optics'));
-        }}
-        onToggleDarkroom={() => {
-          setFilterCarouselOpen(false);
-          setDarkroomTab('filters');
-          setDarkroomTabNonce((n) => n + 1);
-          setActiveDrawer((d) => (d === 'darkroom' ? 'none' : 'darkroom'));
-        }}
-        onTogglePresets={() => {
-          setFilterCarouselOpen(false);
-          setActiveDrawer((d) => (d === 'presets' ? 'none' : 'presets'));
-        }}
+        onOpenGallery={handleOpenGallery}
+        onOpenFilters={handleOpenFilters}
+        onOpenTimedBurstSettings={handleOpenTimedBurstSettings}
+        onToggleOptics={handleToggleOptics}
+        onToggleDarkroom={handleToggleDarkroom}
+        onTogglePresets={handleTogglePresets}
       />
 
       {/* CONTACT SHEET GALLERY */}
       <GalleryModal
         open={galleryOpen}
         captures={captures}
-        onClose={() => setGalleryOpen(false)}
-        onDownloadAsset={(url, name, meta) => downloadAsset(url, name, meta)}
+        onClose={handleCloseGallery}
+        onDownloadAsset={downloadAsset}
         onExportMotionStrip={async (item) => {
           const cap = captureCanvasRef.current;
           if (!cap || item.frames.length <= 1) return;
@@ -5450,7 +5614,7 @@ export default function App() {
           const cctx = cap.getContext('2d', { alpha: false });
           if (cctx) {
             validImgs.forEach((im, i) => cctx.drawImage(im, i * fw, 0, fw, fh));
-            downloadAsset(cap, `ascii-cam-contact-strip-${Date.now()}.png`);
+            downloadAsset(cap, `kamira-contact-strip-${Date.now()}.png`);
           }
         }}
       />

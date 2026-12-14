@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "ASCII.CAM"
+rootProject.name = "Kamira"
 include(":app")

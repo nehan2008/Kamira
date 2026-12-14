@@ -59,7 +59,7 @@ const FilterThumbTile = React.memo<FilterThumbTileProps>(({ filter, active, onSe
 
 FilterThumbTile.displayName = 'FilterThumbTile';
 
-export const FilterCarousel: React.FC<FilterCarouselProps> = ({
+export const FilterCarousel: React.FC<FilterCarouselProps> = React.memo(({
   open,
   mode,
   onSelectMode,
@@ -250,4 +250,6 @@ export const FilterCarousel: React.FC<FilterCarouselProps> = ({
       </div>
     </section>
   );
-};
+});
+
+FilterCarousel.displayName = 'FilterCarousel';

@@ -1,5 +1,13 @@
 import { ProState } from '../types/camera';
-import { computeSeparableBoxBlur } from './colorAndGrading';
+import { computeSeparableBoxBlur, getFloat32Scratch, getUint8Scratch } from './colorAndGrading';
+
+let cachedFxImg: ImageData | null = null;
+function getCachedFxImageData(fxCtx: CanvasRenderingContext2D, w: number, h: number): ImageData {
+  if (!cachedFxImg || cachedFxImg.width !== w || cachedFxImg.height !== h) {
+    cachedFxImg = fxCtx.createImageData(w, h);
+  }
+  return cachedFxImg;
+}
 
 const ASCII_RAMP = ' .\'`^",:;Il!i><~+_-?][}{1)(|\\/tfjrxnuvczXYUJCLQ0OZmwqpdbkhao*#MW&8%B@$';
 
@@ -32,7 +40,7 @@ export function computeSubjectMask(
   radiusSetting: number
 ): Float32Array {
   const total = workW * workH;
-  const mask = new Float32Array(total);
+  const mask = getFloat32Scratch(20, total);
   const cx = focusPoint.x;
   const cy = focusPoint.y;
   const focalRadius = 0.085 + (radiusSetting / 100) * 0.21;
@@ -85,7 +93,7 @@ export function computeSubjectMask(
       mask[p] = rawMask * rawMask * (3 - 2 * rawMask);
     }
   }
-  return computeSeparableBoxBlur(mask, workW, workH, 2);
+  return computeSeparableBoxBlur(mask, workW, workH, 2, getFloat32Scratch(21, total));
 }
 
 export function applyCinemaProPreEffects(
@@ -99,7 +107,8 @@ export function applyCinemaProPreEffects(
   const total = workW * workH;
 
   if (P.fisheye.on && P.fisheye.strength !== 0) {
-    const copy = new Uint8ClampedArray(oData);
+    const copy = getUint8Scratch(10, oData.length);
+    copy.set(oData);
     const k = (P.fisheye.strength / 100) * 1.45;
     const cx = P.fisheye.cx / 100;
     const cy = P.fisheye.cy / 100;
@@ -129,7 +138,8 @@ export function applyCinemaProPreEffects(
   }
 
   if (P.kaleidoscope.on) {
-    const copy = new Uint8ClampedArray(oData);
+    const copy = getUint8Scratch(10, oData.length);
+    copy.set(oData);
     const segs = Math.max(4, P.kaleidoscope.segments);
     const slice = (Math.PI * 2) / segs;
     const rotRad = (P.kaleidoscope.rotation * Math.PI) / 180;
@@ -162,7 +172,8 @@ export function applyCinemaProPreEffects(
   }
 
   if (P.mirror.on) {
-    const copy = new Uint8ClampedArray(oData);
+    const copy = getUint8Scratch(10, oData.length);
+    copy.set(oData);
     const mx = P.mirror.x / 100;
     const my = P.mirror.y / 100;
     const mm = P.mirror.mode;
@@ -196,7 +207,8 @@ export function applyCinemaProPreEffects(
   }
 
   if (P.rgbSplit.on && P.rgbSplit.dist > 0) {
-    const copy = new Uint8ClampedArray(oData);
+    const copy = getUint8Scratch(10, oData.length);
+    copy.set(oData);
     const rad = (P.rgbSplit.angle * Math.PI) / 180;
     const dist = (P.rgbSplit.dist / 45) * Math.max(3, workW * 0.055);
     const dx = Math.cos(rad) * dist;
@@ -280,7 +292,8 @@ export function applyCinemaProPreEffects(
 
   if (P.focusStack) {
     // Deep-field f/16 multi-plane edge & micro-contrast fusion across entire frame
-    const copy = new Uint8ClampedArray(oData);
+    const copy = getUint8Scratch(10, oData.length);
+    copy.set(oData);
     for (let y = 1; y < workH - 1; y++) {
       const row = y * workW;
       for (let x = 1; x < workW - 1; x++) {
@@ -303,9 +316,9 @@ export function applyCinemaProPreEffects(
   }
 
   if (needDepthPass) {
-    const rArr = new Float32Array(total);
-    const gArr = new Float32Array(total);
-    const bArr = new Float32Array(total);
+    const rArr = getFloat32Scratch(22, total);
+    const gArr = getFloat32Scratch(23, total);
+    const bArr = getFloat32Scratch(24, total);
     for (let p = 0, i = 0; p < total; p++, i += 4) {
       rArr[p] = oData[i];
       gArr[p] = oData[i + 1];
@@ -318,9 +331,9 @@ export function applyCinemaProPreEffects(
       P.tiltShift.on || quickTilt ? Math.round(((P.tiltShift.on ? P.tiltShift.blur : 66) / 100) * 14) : 0,
       4
     );
-    const rb = computeSeparableBoxBlur(rArr, workW, workH, maxBlurRad);
-    const gb = computeSeparableBoxBlur(gArr, workW, workH, maxBlurRad);
-    const bb = computeSeparableBoxBlur(bArr, workW, workH, maxBlurRad);
+    const rb = computeSeparableBoxBlur(rArr, workW, workH, maxBlurRad, getFloat32Scratch(25, total));
+    const gb = computeSeparableBoxBlur(gArr, workW, workH, maxBlurRad, getFloat32Scratch(26, total));
+    const bb = computeSeparableBoxBlur(bArr, workW, workH, maxBlurRad, getFloat32Scratch(27, total));
 
     const subjMask =
       P.portraitBlur.on || quickPortrait || P.bokeh.on
@@ -497,7 +510,7 @@ export function renderAsciiAndBrailleModes(
     return { cols, rows };
   }
 
-  const grid = new Float32Array(cols * rows);
+  const grid = getFloat32Scratch(28, cols * rows);
   for (let r = 0; r < rows; r++) {
     const sy0 = Math.min(workH - 1, Math.floor(((r + 0.25) / rows) * workH));
     const sy1 = Math.min(workH - 1, Math.floor(((r + 0.75) / rows) * workH));
@@ -516,7 +529,7 @@ export function renderAsciiAndBrailleModes(
     }
   }
 
-  const smooth = new Float32Array(cols * rows);
+  const smooth = getFloat32Scratch(29, cols * rows);
   for (let r = 0; r < rows; r++) {
     const rm = Math.max(0, r - 1);
     const rp = Math.min(rows - 1, r + 1);
@@ -731,15 +744,15 @@ export function renderVisualModes(
   if (mode === 'sketch') {
     const src = workCtx.getImageData(0, 0, workW, workH).data;
     const total = workW * workH;
-    const gray = new Float32Array(total);
-    const inv = new Float32Array(total);
+    const gray = getFloat32Scratch(30, total);
+    const inv = getFloat32Scratch(31, total);
     for (let i = 0, p = 0; i < src.length; i += 4, p++) {
       const g = 0.299 * src[i] + 0.587 * src[i + 1] + 0.114 * src[i + 2];
       gray[p] = g;
       inv[p] = 255 - g;
     }
-    const blurInv = computeSeparableBoxBlur(inv, workW, workH, Math.max(3, Math.round(workW * 0.022)));
-    const out = fxCtx.createImageData(workW, workH);
+    const blurInv = computeSeparableBoxBlur(inv, workW, workH, Math.max(3, Math.round(workW * 0.022)), getFloat32Scratch(32, total));
+    const out = getCachedFxImageData(fxCtx, workW, workH);
     const od = out.data;
     for (let y = 0; y < workH; y++) {
       for (let x = 0; x < workW; x++) {
@@ -784,18 +797,18 @@ export function renderVisualModes(
   if (mode === 'claymation') {
     const src = workCtx.getImageData(0, 0, workW, workH).data;
     const total = workW * workH;
-    const rArr = new Float32Array(total);
-    const gArr = new Float32Array(total);
-    const bArr = new Float32Array(total);
+    const rArr = getFloat32Scratch(30, total);
+    const gArr = getFloat32Scratch(31, total);
+    const bArr = getFloat32Scratch(32, total);
     for (let i = 0, p = 0; i < src.length; i += 4, p++) {
       rArr[p] = src[i];
       gArr[p] = src[i + 1];
       bArr[p] = src[i + 2];
     }
-    const rs = computeSeparableBoxBlur(rArr, workW, workH, 3);
-    const gs = computeSeparableBoxBlur(gArr, workW, workH, 3);
-    const bs = computeSeparableBoxBlur(bArr, workW, workH, 3);
-    const out = fxCtx.createImageData(workW, workH);
+    const rs = computeSeparableBoxBlur(rArr, workW, workH, 3, getFloat32Scratch(33, total));
+    const gs = computeSeparableBoxBlur(gArr, workW, workH, 3, getFloat32Scratch(34, total));
+    const bs = computeSeparableBoxBlur(bArr, workW, workH, 3, getFloat32Scratch(35, total));
+    const out = getCachedFxImageData(fxCtx, workW, workH);
     const od = out.data;
     const q = (v: number) => Math.round((v / 255) * 9) * (255 / 9);
     for (let y = 0; y < workH; y++) {
@@ -868,7 +881,7 @@ export function renderVisualModes(
     const img = effCtx.getImageData(0, 0, pxCols, pxRows);
     const d = img.data;
     if (mode === 'dither_noir') {
-      const buf = new Float32Array(pxCols * pxRows);
+      const buf = getFloat32Scratch(30, pxCols * pxRows);
       for (let i = 0, p = 0; i < d.length; i += 4, p++) {
         buf[p] = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
       }
@@ -940,11 +953,11 @@ export function renderVisualModes(
   if (mode === 'comic_book') {
     const src = workCtx.getImageData(0, 0, workW, workH).data;
     const total = workW * workH;
-    const gray = new Float32Array(total);
+    const gray = getFloat32Scratch(30, total);
     for (let i = 0, p = 0; i < src.length; i += 4, p++) {
       gray[p] = 0.299 * src[i] + 0.587 * src[i + 1] + 0.114 * src[i + 2];
     }
-    const out = fxCtx.createImageData(workW, workH);
+    const out = getCachedFxImageData(fxCtx, workW, workH);
     const od = out.data;
     for (let y = 0; y < workH; y++) {
       for (let x = 0; x < workW; x++) {
@@ -974,18 +987,18 @@ export function renderVisualModes(
   if (mode === 'lens_blur') {
     const src = workCtx.getImageData(0, 0, workW, workH).data;
     const total = workW * workH;
-    const rArr = new Float32Array(total);
-    const gArr = new Float32Array(total);
-    const bArr = new Float32Array(total);
+    const rArr = getFloat32Scratch(30, total);
+    const gArr = getFloat32Scratch(31, total);
+    const bArr = getFloat32Scratch(32, total);
     for (let i = 0, p = 0; i < src.length; i += 4, p++) {
       rArr[p] = src[i];
       gArr[p] = src[i + 1];
       bArr[p] = src[i + 2];
     }
-    const rb = computeSeparableBoxBlur(rArr, workW, workH, 7);
-    const gb = computeSeparableBoxBlur(gArr, workW, workH, 7);
-    const bb = computeSeparableBoxBlur(bArr, workW, workH, 7);
-    const out = fxCtx.createImageData(workW, workH);
+    const rb = computeSeparableBoxBlur(rArr, workW, workH, 7, getFloat32Scratch(33, total));
+    const gb = computeSeparableBoxBlur(gArr, workW, workH, 7, getFloat32Scratch(34, total));
+    const bb = computeSeparableBoxBlur(bArr, workW, workH, 7, getFloat32Scratch(35, total));
+    const out = getCachedFxImageData(fxCtx, workW, workH);
     const od = out.data;
     const cx = focusPoint.x;
     const cy = focusPoint.y;
@@ -1012,7 +1025,7 @@ export function renderVisualModes(
   // Remaining tonal, analog, film & artistic modes
   const src = workCtx.getImageData(0, 0, workW, workH);
   const sd = src.data;
-  const out = fxCtx.createImageData(workW, workH);
+  const out = getCachedFxImageData(fxCtx, workW, workH);
   const od = out.data;
   const tick = Math.floor(now / 45);
 

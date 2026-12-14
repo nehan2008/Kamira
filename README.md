@@ -4,7 +4,7 @@
 
 Kamira is a vintage-inspired camera app for people who enjoy the look and feel of photographs—not just taking them. Explore film-inspired colours, experiment with lens and framing effects, and capture photos, videos, and motion moments from one simple camera interface.
 
-The project includes an Android app and a browser-based version. The Android release packages the app for use on your phone.
+The project includes an Android app and a hosted browser version. Use Kamira on the web at **[kamira.ai.studio](https://kamira.ai.studio/)**, or install the Android app on your phone.
 
 <p align="center">
   <strong>Photo · Video · Motion Photo · Film-inspired looks</strong>
@@ -78,9 +78,13 @@ When a newer compatible release is published, Obtainium can notify you so you ca
 
 ---
 
-## Try it in a browser
+## Try Kamira online
 
-You can also run the web version locally.
+**[Open Kamira](https://kamira.ai.studio/)** to use the browser version without cloning the repository. Allow camera access when your browser asks for it. Camera features and performance depend on your browser and device.
+
+## Run the web version locally
+
+If you want to work on the project, you can also run the web version locally.
 
 ### You will need
 

@@ -21,6 +21,11 @@ export const GalleryModal: React.FC<GalleryModalProps> = ({
   const [frameIdx, setFrameIdx] = useState(0);
   const [playing, setPlaying] = useState(true);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const swipeRef = useRef<{ active: boolean; startX: number; startY: number }>({
+    active: false,
+    startX: 0,
+    startY: 0,
+  });
 
   const safeIdx = Math.min(activeIdx, Math.max(0, captures.length - 1));
   const item = captures[safeIdx] || null;
@@ -56,7 +61,27 @@ export const GalleryModal: React.FC<GalleryModalProps> = ({
   return (
     <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4">
       <div className="w-full max-w-xl rounded-2xl bg-[#111110]/95 border border-white/10 p-4 flex flex-col gap-3 max-h-[90dvh]">
-        <div className="flex items-center justify-between border-b border-white/10 pb-2.5">
+        <div
+          onTouchStart={(e) => {
+            if (e.touches.length === 1) {
+              swipeRef.current = {
+                active: true,
+                startX: e.touches[0].clientX,
+                startY: e.touches[0].clientY,
+              };
+            }
+          }}
+          onTouchEnd={(e) => {
+            if (!swipeRef.current.active || e.changedTouches.length === 0) return;
+            swipeRef.current.active = false;
+            const dy = e.changedTouches[0].clientY - swipeRef.current.startY;
+            const dx = e.changedTouches[0].clientX - swipeRef.current.startX;
+            if (dy > 56 && dy > Math.abs(dx) * 1.4) {
+              onClose();
+            }
+          }}
+          className="flex items-center justify-between border-b border-white/10 pb-2.5"
+        >
           <div className="flex items-center gap-2">
             <Film className="w-4 h-4 text-[#facc15]" />
             <span className="text-xs font-semibold tracking-[0.12em] uppercase text-white">
@@ -75,7 +100,30 @@ export const GalleryModal: React.FC<GalleryModalProps> = ({
 
         {item ? (
           <>
-            <div className="w-full max-h-[50dvh] bg-black rounded-xl border border-white/8 flex items-center justify-center overflow-hidden">
+            <div
+              onTouchStart={(e) => {
+                if (e.touches.length === 1) {
+                  swipeRef.current = {
+                    active: true,
+                    startX: e.touches[0].clientX,
+                    startY: e.touches[0].clientY,
+                  };
+                }
+              }}
+              onTouchEnd={(e) => {
+                if (!swipeRef.current.active || e.changedTouches.length === 0) return;
+                swipeRef.current.active = false;
+                const dx = e.changedTouches[0].clientX - swipeRef.current.startX;
+                const dy = e.changedTouches[0].clientY - swipeRef.current.startY;
+                if (Math.abs(dx) > 42 && Math.abs(dx) > Math.abs(dy) * 1.25 && captures.length > 1) {
+                  const step = dx < 0 ? 1 : -1;
+                  setActiveIdx((prev) => Math.max(0, Math.min(captures.length - 1, prev + step)));
+                } else if (dy > 76 && dy > Math.abs(dx) * 1.5) {
+                  onClose();
+                }
+              }}
+              className="w-full max-h-[50dvh] bg-black rounded-xl border border-white/8 flex items-center justify-center overflow-hidden"
+            >
               {item.kind === 'video' ? (
                 <video
                   ref={videoRef}

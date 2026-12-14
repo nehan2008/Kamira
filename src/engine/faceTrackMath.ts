@@ -59,6 +59,10 @@ interface InternalTrack {
 export class FaceTracker {
   private tracks = new Map<number, InternalTrack>();
   private nextId = 1;
+  private pairsScratch: Array<[number, number, number]> = [];
+  private usedT = new Set<number>();
+  private usedD = new Set<number>();
+  private staleIds: number[] = [];
   readonly maxAge: number;
   readonly alpha: number;
 
@@ -76,8 +80,10 @@ export class FaceTracker {
     const v = iou(a, b);
     if (v >= 0.15) return 1.0 + v;
     const gate = 1.2 * Math.max(a[2] - a[0], a[3] - a[1]);
-    const [ax, ay] = center(a);
-    const [bx, by] = center(b);
+    const ax = (a[0] + a[2]) * 0.5;
+    const ay = (a[1] + a[3]) * 0.5;
+    const bx = (b[0] + b[2]) * 0.5;
+    const by = (b[1] + b[3]) * 0.5;
     const d = Math.hypot(ax - bx, ay - by);
     const ratio = area(b) / Math.max(1.0, area(a));
     if (d >= gate || ratio < 0.4 || ratio > 2.5) return 0.0;
@@ -85,31 +91,37 @@ export class FaceTracker {
   }
 
   update(dets: readonly Detection[]): Track[] {
-    const pairs: Array<[number, number, number]> = [];
+    const pairs = this.pairsScratch;
+    pairs.length = 0;
     for (const [tid, tr] of this.tracks.entries()) {
       for (let j = 0; j < dets.length; j++) {
         const s = FaceTracker.score(tr.box, dets[j].box);
         if (s > 0) pairs.push([s, tid, j]);
       }
     }
-    pairs.sort((p, q) => q[0] - p[0]);
+    if (pairs.length > 1) {
+      pairs.sort((p, q) => q[0] - p[0]);
+    }
 
-    const usedT = new Set<number>();
-    const usedD = new Set<number>();
+    const usedT = this.usedT;
+    const usedD = this.usedD;
+    usedT.clear();
+    usedD.clear();
     const a = this.alpha;
+    const oneMinusA = 1 - a;
 
-    for (const [, tid, j] of pairs) {
+    for (let k = 0; k < pairs.length; k++) {
+      const tid = pairs[k][1];
+      const j = pairs[k][2];
       if (usedT.has(tid) || usedD.has(j)) continue;
       usedT.add(tid);
       usedD.add(j);
       const tr = this.tracks.get(tid)!;
       const b = dets[j].box;
-      tr.box = [
-        a * b[0] + (1 - a) * tr.box[0],
-        a * b[1] + (1 - a) * tr.box[1],
-        a * b[2] + (1 - a) * tr.box[2],
-        a * b[3] + (1 - a) * tr.box[3],
-      ];
+      tr.box[0] = a * b[0] + oneMinusA * tr.box[0];
+      tr.box[1] = a * b[1] + oneMinusA * tr.box[1];
+      tr.box[2] = a * b[2] + oneMinusA * tr.box[2];
+      tr.box[3] = a * b[3] + oneMinusA * tr.box[3];
       tr.conf = dets[j].conf;
       tr.miss = 0;
     }
@@ -127,14 +139,18 @@ export class FaceTracker {
       }
     }
 
-    for (const tid of Array.from(this.tracks.keys())) {
+    const staleIds = this.staleIds;
+    staleIds.length = 0;
+    for (const [tid, tr] of this.tracks.entries()) {
       if (!usedT.has(tid)) {
-        const tr = this.tracks.get(tid)!;
         tr.miss += 1;
         if (tr.miss > this.maxAge) {
-          this.tracks.delete(tid);
+          staleIds.push(tid);
         }
       }
+    }
+    for (let i = 0; i < staleIds.length; i++) {
+      this.tracks.delete(staleIds[i]);
     }
 
     const out: Track[] = [];
@@ -172,11 +188,27 @@ export class SubjectLock {
     this.others.clear();
   }
 
+  private syncOthers(tracks: readonly Track[], selfId: number): void {
+    this.others.clear();
+    for (let i = 0; i < tracks.length; i++) {
+      if (tracks[i].id !== selfId) {
+        this.others.add(tracks[i].id);
+      }
+    }
+  }
+
   lock(t: Track, tracks: readonly Track[] = []): void {
     this.id = t.id;
-    this.box = [t.box[0], t.box[1], t.box[2], t.box[3]];
+    if (!this.box) {
+      this.box = [t.box[0], t.box[1], t.box[2], t.box[3]];
+    } else {
+      this.box[0] = t.box[0];
+      this.box[1] = t.box[1];
+      this.box[2] = t.box[2];
+      this.box[3] = t.box[3];
+    }
     this.lost = 0;
-    this.others = new Set(tracks.filter((o) => o.id !== t.id).map((o) => o.id));
+    this.syncOthers(tracks, t.id);
   }
 
   static bodyBox(b: readonly number[]): Box {
@@ -212,11 +244,19 @@ export class SubjectLock {
 
   update(tracks: readonly Track[]): Track | null {
     if (!this.active) return null;
-    for (const t of tracks) {
+    for (let i = 0; i < tracks.length; i++) {
+      const t = tracks[i];
       if (t.id === this.id) {
-        this.box = [t.box[0], t.box[1], t.box[2], t.box[3]];
+        if (!this.box) {
+          this.box = [t.box[0], t.box[1], t.box[2], t.box[3]];
+        } else {
+          this.box[0] = t.box[0];
+          this.box[1] = t.box[1];
+          this.box[2] = t.box[2];
+          this.box[3] = t.box[3];
+        }
         this.lost = 0;
-        this.others = new Set(tracks.filter((o) => o.id !== t.id).map((o) => o.id));
+        this.syncOthers(tracks, t.id);
         return t;
       }
     }
@@ -228,9 +268,16 @@ export class SubjectLock {
     const cand = this.reacquire(tracks);
     if (cand !== null) {
       this.id = cand.id;
-      this.box = [cand.box[0], cand.box[1], cand.box[2], cand.box[3]];
+      if (!this.box) {
+        this.box = [cand.box[0], cand.box[1], cand.box[2], cand.box[3]];
+      } else {
+        this.box[0] = cand.box[0];
+        this.box[1] = cand.box[1];
+        this.box[2] = cand.box[2];
+        this.box[3] = cand.box[3];
+      }
       this.lost = 0;
-      this.others = new Set(tracks.filter((o) => o.id !== cand.id).map((o) => o.id));
+      this.syncOthers(tracks, cand.id);
     }
     return cand;
   }
@@ -310,8 +357,11 @@ export class VirtualCamera {
   readonly dz: number;
   readonly anchorY: number;
 
-  prev: Point2D | null = null;
+  private hasPrev = false;
+  private prevX = 0.0;
+  private prevY = 0.0;
   private sampleDt = 0.0;
+  private cropOut = { x: 0, y: 0, w: 16, h: 16 };
   vx = 0.0;
   vy = 0.0;
   base = 1.0;
@@ -356,8 +406,9 @@ export class VirtualCamera {
     this.cx.vel *= sx;
     this.cy.value *= sy;
     this.cy.vel *= sy;
-    if (this.prev) {
-      this.prev = [this.prev[0] * sx, this.prev[1] * sy];
+    if (this.hasPrev) {
+      this.prevX *= sx;
+      this.prevY *= sy;
     }
   }
 
@@ -386,7 +437,7 @@ export class VirtualCamera {
       tx = fw / 2;
       ty = fh / 2;
       tz = 1.0;
-      this.prev = null;
+      this.hasPrev = false;
       this.sampleDt = 0.0;
       this.vx = 0.0;
       this.vy = 0.0;
@@ -405,23 +456,28 @@ export class VirtualCamera {
 
       if (dt > 0) {
         this.sampleDt += dt;
-        if (this.prev === null) {
-          this.prev = [bcx, bcy];
+        if (!this.hasPrev) {
+          this.prevX = bcx;
+          this.prevY = bcy;
+          this.hasPrev = true;
           this.sampleDt = 0.0;
-        } else if (bcx !== this.prev[0] || bcy !== this.prev[1]) {
+        } else if (bcx !== this.prevX || bcy !== this.prevY) {
           const effDt = Math.max(dt, this.sampleDt);
           const k = Math.min(1.0, effDt / 0.15);
-          this.vx += k * ((bcx - this.prev[0]) / effDt - this.vx);
-          this.vy += k * ((bcy - this.prev[1]) / effDt - this.vy);
-          this.prev = [bcx, bcy];
+          this.vx += k * ((bcx - this.prevX) / effDt - this.vx);
+          this.vy += k * ((bcy - this.prevY) / effDt - this.vy);
+          this.prevX = bcx;
+          this.prevY = bcy;
           this.sampleDt = 0.0;
         } else if (this.sampleDt > 0.12) {
           const decay = Math.min(1.0, dt / 0.15);
           this.vx *= 1.0 - decay;
           this.vy *= 1.0 - decay;
         }
-      } else if (this.prev === null) {
-        this.prev = [bcx, bcy];
+      } else if (!this.hasPrev) {
+        this.prevX = bcx;
+        this.prevY = bcy;
+        this.hasPrev = true;
       }
 
       const ahead = this.lead * this.cx.smoothTime;
@@ -455,9 +511,11 @@ export class VirtualCamera {
     const z = this.zoom;
     const cw = this.fw / z;
     const ch = this.fh / z;
-    const x = clamp(this.cx.value - cw / 2, 0, Math.max(0, this.fw - cw));
-    const y = clamp(this.cy.value - ch / 2, 0, Math.max(0, this.fh - ch));
-    return { x, y, w: cw, h: ch };
+    this.cropOut.x = clamp(this.cx.value - cw / 2, 0, Math.max(0, this.fw - cw));
+    this.cropOut.y = clamp(this.cy.value - ch / 2, 0, Math.max(0, this.fh - ch));
+    this.cropOut.w = cw;
+    this.cropOut.h = ch;
+    return this.cropOut;
   }
 }
 

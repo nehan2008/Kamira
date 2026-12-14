@@ -11,6 +11,7 @@ export interface WorkerInitMessage {
 
 export interface WorkerFrameMessage {
   type: 'frame';
+  task: 'face' | 'hand';
   seq: number;
   epoch: number;
   lockEpoch: number;
@@ -19,7 +20,6 @@ export interface WorkerFrameMessage {
   fh: number;
   bitmap: ImageBitmap;
   lockBox: Box | null;
-  runHand: boolean;
   cropBitmap?: ImageBitmap;
   cropOffsetX?: number;
   cropOffsetY?: number;
@@ -60,6 +60,7 @@ export type WorkerOutMessage =
     }
   | {
       type: 'done';
+      task: 'face' | 'hand';
       seq: number;
       epoch: number;
     };
@@ -93,7 +94,11 @@ function installWorkerTfliteFilter(): void {
 
 let videoFaceDetector: FaceDetector | null = null;
 let imageFaceDetector: FaceDetector | null = null;
+let imageFaceDetectorPromise: Promise<FaceDetector | null> | null = null;
 let handLandmarker: HandLandmarker | null = null;
+let cachedModuleFactory: unknown = null;
+let cachedWasmBinaryUrl = '';
+let activeFaceModelUrl = '';
 let disposed = false;
 let lastFaceTs = 0;
 let lastHandTs = 0;
@@ -110,6 +115,39 @@ function monotonicHandTs(nowMs: number): number {
   return ts;
 }
 
+function createFileset(): WasmFileset {
+  workerSelf.ModuleFactory = cachedModuleFactory;
+  return { wasmLoaderPath: '', wasmBinaryPath: cachedWasmBinaryUrl };
+}
+
+async function ensureImageFaceDetector(): Promise<FaceDetector | null> {
+  if (disposed || !activeFaceModelUrl || !cachedModuleFactory) return null;
+  if (imageFaceDetector) return imageFaceDetector;
+  if (imageFaceDetectorPromise) return imageFaceDetectorPromise;
+
+  imageFaceDetectorPromise = (async () => {
+    try {
+      const det = await FaceDetector.createFromOptions(createFileset(), {
+        baseOptions: { modelAssetPath: activeFaceModelUrl, delegate: 'CPU' },
+        runningMode: 'IMAGE',
+        minDetectionConfidence: 0.6,
+        minSuppressionThreshold: 0.3,
+      });
+      if (disposed) {
+        det.close();
+        return null;
+      }
+      imageFaceDetector = det;
+      return det;
+    } catch {
+      imageFaceDetectorPromise = null;
+      return null;
+    }
+  })();
+
+  return imageFaceDetectorPromise;
+}
+
 function toDetections(
   raw: ReturnType<FaceDetector['detectForVideo']>['detections'],
   fw: number,
@@ -120,7 +158,8 @@ function toDetections(
   offsetY = 0
 ): Detection[] {
   const out: Detection[] = [];
-  for (const det of raw) {
+  for (let i = 0; i < raw.length; i++) {
+    const det = raw[i];
     const bb = det.boundingBox;
     if (!bb) continue;
     const box: Box = [
@@ -140,20 +179,16 @@ async function handleInit(msg: WorkerInitMessage): Promise<void> {
   try {
     installWorkerTfliteFilter();
     const wasmLoaderUrl = `${msg.wasmUrl}/vision_wasm_module_internal.js`;
-    const wasmBinaryUrl = `${msg.wasmUrl}/vision_wasm_module_internal.wasm`;
+    cachedWasmBinaryUrl = `${msg.wasmUrl}/vision_wasm_module_internal.wasm`;
 
     const wasmMod = (await import(/* @vite-ignore */ wasmLoaderUrl)) as { default?: unknown };
     const moduleFactory = wasmMod.default ?? wasmMod;
     if (typeof moduleFactory !== 'function') {
       throw new Error('Worker MediaPipe WASM module factory unavailable');
     }
+    cachedModuleFactory = moduleFactory;
 
-    const createFileset = (): WasmFileset => {
-      workerSelf.ModuleFactory = moduleFactory;
-      return { wasmLoaderPath: '', wasmBinaryPath: wasmBinaryUrl };
-    };
-
-    const createFacePair = async (modelAssetPath: string) => {
+    const createVideoFaceDetector = async (modelAssetPath: string) => {
       const videoDet = await FaceDetector.createFromOptions(createFileset(), {
         baseOptions: { modelAssetPath, delegate: 'CPU' },
         runningMode: 'VIDEO',
@@ -164,32 +199,22 @@ async function handleInit(msg: WorkerInitMessage): Promise<void> {
         videoDet.close();
         return null;
       }
-      const imageDet = await FaceDetector.createFromOptions(createFileset(), {
-        baseOptions: { modelAssetPath, delegate: 'CPU' },
-        runningMode: 'IMAGE',
-        minDetectionConfidence: 0.6,
-        minSuppressionThreshold: 0.3,
-      });
-      if (disposed) {
-        videoDet.close();
-        imageDet.close();
-        return null;
-      }
-      return { videoDet, imageDet };
+      return videoDet;
     };
 
     let variant: 'full-range' | 'short-range' = 'full-range';
-    let pair: { videoDet: FaceDetector; imageDet: FaceDetector } | null = null;
+    let videoDet: FaceDetector | null = null;
     try {
-      pair = await createFacePair(msg.primaryFaceModelUrl);
+      activeFaceModelUrl = msg.primaryFaceModelUrl;
+      videoDet = await createVideoFaceDetector(msg.primaryFaceModelUrl);
     } catch (primaryErr) {
       console.warn('Worker BlazeFace Full-Range failed, falling back to Short-Range:', primaryErr);
       variant = 'short-range';
-      pair = await createFacePair(msg.fallbackFaceModelUrl);
+      activeFaceModelUrl = msg.fallbackFaceModelUrl;
+      videoDet = await createVideoFaceDetector(msg.fallbackFaceModelUrl);
     }
-    if (!pair || disposed) return;
-    videoFaceDetector = pair.videoDet;
-    imageFaceDetector = pair.imageDet;
+    if (!videoDet || disposed) return;
+    videoFaceDetector = videoDet;
 
     let handEnabled = false;
     let handErrorMessage: string | null = null;
@@ -230,8 +255,9 @@ async function handleInit(msg: WorkerInitMessage): Promise<void> {
   }
 }
 
-function handleFrame(msg: WorkerFrameMessage): void {
+async function handleFrame(msg: WorkerFrameMessage): Promise<void> {
   const {
+    task,
     seq,
     epoch,
     lockEpoch,
@@ -240,7 +266,6 @@ function handleFrame(msg: WorkerFrameMessage): void {
     fh,
     bitmap,
     lockBox,
-    runHand,
     cropBitmap,
     cropOffsetX = 0,
     cropOffsetY = 0,
@@ -249,51 +274,21 @@ function handleFrame(msg: WorkerFrameMessage): void {
   } = msg;
 
   try {
-    if (disposed || !videoFaceDetector || bitmap.width <= 0 || bitmap.height <= 0) {
+    if (disposed || bitmap.width <= 0 || bitmap.height <= 0) {
       return;
     }
 
-    const scaleX = fw / bitmap.width;
-    const scaleY = fh / bitmap.height;
-    const faceRes = videoFaceDetector.detectForVideo(bitmap, monotonicFaceTs(timestampMs));
-    let dets = toDetections(faceRes.detections, fw, fh, scaleX, scaleY, 0, 0);
-
-    // Targeted second pass ONLY when the locked face was actually missed and a crop bitmap was provided
-    if (lockBox && cropBitmap && imageFaceDetector && cropBitmap.width > 0 && cropBitmap.height > 0) {
-      const matched = dets.some((d) => iou(lockBox, d.box) > 0.25);
-      if (!matched) {
-        const cw = cropWidth || cropBitmap.width;
-        const ch = cropHeight || cropBitmap.height;
-        const cropRes = imageFaceDetector.detect(cropBitmap);
-        const found = toDetections(
-          cropRes.detections,
-          fw,
-          fh,
-          cw / cropBitmap.width,
-          ch / cropBitmap.height,
-          cropOffsetX,
-          cropOffsetY
-        );
-        if (found.length > 0) {
-          dets = [...found, ...dets.filter((d) => found.every((f) => iou(d.box, f.box) < 0.3))];
-        }
-      }
-    }
-
-    // Stream face tracking results immediately before running hand detection
-    workerSelf.postMessage({
-      type: 'face',
-      seq,
-      epoch,
-      lockEpoch,
-      dets,
-    });
-
-    if (lockBox && runHand && handLandmarker && !disposed) {
+    if (task === 'hand') {
+      if (!handLandmarker || !lockBox) return;
       const handRes = handLandmarker.detectForVideo(bitmap, monotonicHandTs(timestampMs));
       const lmList = handRes.landmarks?.[0];
-      const hand: Point2D[] | null =
-        lmList && lmList.length >= 21 ? lmList.map((lm) => [lm.x * fw, lm.y * fh]) : null;
+      let hand: Point2D[] | null = null;
+      if (lmList && lmList.length >= 21) {
+        hand = new Array<Point2D>(21);
+        for (let i = 0; i < 21; i++) {
+          hand[i] = [lmList[i].x * fw, lmList[i].y * fh];
+        }
+      }
       workerSelf.postMessage({
         type: 'hand',
         seq,
@@ -301,11 +296,51 @@ function handleFrame(msg: WorkerFrameMessage): void {
         lockEpoch,
         hand,
       });
+      return;
     }
+
+    if (!videoFaceDetector) return;
+    const scaleX = fw / bitmap.width;
+    const scaleY = fh / bitmap.height;
+    const faceRes = videoFaceDetector.detectForVideo(bitmap, monotonicFaceTs(timestampMs));
+    let dets = toDetections(faceRes.detections, fw, fh, scaleX, scaleY, 0, 0);
+
+    // Targeted second pass ONLY when the locked face was missed and a crop bitmap was provided
+    if (lockBox && cropBitmap && cropBitmap.width > 0 && cropBitmap.height > 0) {
+      const matched = dets.some((d) => iou(lockBox, d.box) > 0.25);
+      if (!matched) {
+        const imgDet = await ensureImageFaceDetector();
+        if (imgDet && !disposed) {
+          const cw = cropWidth || cropBitmap.width;
+          const ch = cropHeight || cropBitmap.height;
+          const cropRes = imgDet.detect(cropBitmap);
+          const found = toDetections(
+            cropRes.detections,
+            fw,
+            fh,
+            cw / cropBitmap.width,
+            ch / cropBitmap.height,
+            cropOffsetX,
+            cropOffsetY
+          );
+          if (found.length > 0) {
+            dets = [...found, ...dets.filter((d) => found.every((f) => iou(d.box, f.box) < 0.3))];
+          }
+        }
+      }
+    }
+
+    workerSelf.postMessage({
+      type: 'face',
+      seq,
+      epoch,
+      lockEpoch,
+      dets,
+    });
   } finally {
     bitmap.close();
     cropBitmap?.close();
-    workerSelf.postMessage({ type: 'done', seq, epoch });
+    workerSelf.postMessage({ type: 'done', task, seq, epoch });
   }
 }
 
@@ -328,6 +363,7 @@ function handleDispose(): void {
   }
   videoFaceDetector = null;
   imageFaceDetector = null;
+  imageFaceDetectorPromise = null;
   handLandmarker = null;
   workerSelf.close();
 }
@@ -338,7 +374,7 @@ workerSelf.onmessage = (ev: MessageEvent<WorkerInMessage>) => {
   if (msg.type === 'init') {
     void handleInit(msg);
   } else if (msg.type === 'frame') {
-    handleFrame(msg);
+    void handleFrame(msg);
   } else if (msg.type === 'dispose') {
     handleDispose();
   }

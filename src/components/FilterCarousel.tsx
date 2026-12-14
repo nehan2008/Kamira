@@ -232,6 +232,11 @@ export const FilterCarousel: React.FC<FilterCarouselProps> = ({
       <div
         ref={stripRef}
         data-horizontal-scroll
+        onWheel={(e) => {
+          if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && stripRef.current) {
+            stripRef.current.scrollLeft += e.deltaY;
+          }
+        }}
         className="flex items-start gap-2.5 px-3 overflow-x-auto no-scrollbar snap-x"
       >
         {visibleFilters.map((f) => (

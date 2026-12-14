@@ -115,7 +115,7 @@ export const TimedBurstSettingsSheet: React.FC<TimedBurstSettingsSheetProps> = (
       {(scrollRef) => (
         <div className="flex flex-col min-h-0 flex-1">
           {/* Header */}
-          <div className="flex items-center justify-between px-4 py-2.5 border-b border-white/10 shrink-0">
+          <div data-sheet-drag className="flex items-center justify-between px-4 py-2.5 border-b border-white/10 shrink-0 cursor-grab active:cursor-grabbing">
             <div className="flex items-center gap-2">
               <SlidersHorizontal className="w-4 h-4 text-[#facc15]" />
               <h2 className="text-xs font-semibold uppercase tracking-[0.12em] text-white">

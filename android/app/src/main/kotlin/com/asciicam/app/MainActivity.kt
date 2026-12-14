@@ -11,8 +11,12 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.provider.MediaStore
 import android.util.Base64
+import android.view.HapticFeedbackConstants
 import android.view.WindowManager
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
@@ -115,6 +119,7 @@ class MainActivity : AppCompatActivity() {
             .build()
 
         webView.setBackgroundColor(Color.BLACK)
+        webView.isHapticFeedbackEnabled = true
         webView.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
@@ -288,6 +293,85 @@ class MainActivity : AppCompatActivity() {
     inner class AndroidBridge {
         @JavascriptInterface
         fun isNativeAndroid(): Boolean = true
+
+        @JavascriptInterface
+        fun triggerHaptic(kind: String) {
+            runOnUiThread {
+                try {
+                    val vibrator: Vibrator? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        val vm = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+                        vm?.defaultVibrator
+                    } else {
+                        @Suppress("DEPRECATION")
+                        getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+                    }
+
+                    if (vibrator?.hasVibrator() == true) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            val effect = when (kind) {
+                                "video-start" -> VibrationEffect.createWaveform(
+                                    longArrayOf(0, 16, 40, 22),
+                                    intArrayOf(0, 175, 0, 225),
+                                    -1
+                                )
+                                "video-stop" -> VibrationEffect.createOneShot(24, 210)
+                                "photo" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                    VibrationEffect.createPredefined(VibrationEffect.EFFECT_CLICK)
+                                } else {
+                                    VibrationEffect.createOneShot(16, 200)
+                                }
+                                "burst" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                    VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK)
+                                } else {
+                                    VibrationEffect.createOneShot(10, 120)
+                                }
+                                "error" -> VibrationEffect.createWaveform(
+                                    longArrayOf(0, 14, 34, 14),
+                                    intArrayOf(0, 140, 0, 140),
+                                    -1
+                                )
+                                "dial", "tap" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                    VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK)
+                                } else {
+                                    VibrationEffect.createOneShot(9, 100)
+                                }
+                                else -> VibrationEffect.createOneShot(12, 140)
+                            }
+                            vibrator.vibrate(effect)
+                            return@runOnUiThread
+                        } else {
+                            @Suppress("DEPRECATION")
+                            when (kind) {
+                                "video-start" -> vibrator.vibrate(longArrayOf(0, 16, 40, 22), -1)
+                                "video-stop" -> vibrator.vibrate(24)
+                                "photo" -> vibrator.vibrate(16)
+                                "burst", "dial", "tap" -> vibrator.vibrate(10)
+                                "error" -> vibrator.vibrate(longArrayOf(0, 14, 34, 14), -1)
+                                else -> vibrator.vibrate(12)
+                            }
+                            return@runOnUiThread
+                        }
+                    }
+                } catch (_: Exception) {
+                    // Fall back to view-level haptic feedback
+                }
+
+                val constant = when (kind) {
+                    "video-start", "photo" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        HapticFeedbackConstants.CONFIRM
+                    } else {
+                        HapticFeedbackConstants.VIRTUAL_KEY
+                    }
+                    "error" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        HapticFeedbackConstants.REJECT
+                    } else {
+                        HapticFeedbackConstants.LONG_PRESS
+                    }
+                    else -> HapticFeedbackConstants.KEYBOARD_TAP
+                }
+                webView.performHapticFeedback(constant)
+            }
+        }
 
         @JavascriptInterface
         fun saveMedia(base64Data: String, filename: String, mimeType: String) {

@@ -78,6 +78,7 @@ import {
   VirtualCamera,
 } from './engine/faceTrackMath';
 import { MediaPipeTrackers } from './engine/mediapipeTrackers';
+import { triggerHaptic } from './engine/haptics';
 import { CameraTopBar, FlashMode } from './components/CameraTopBar';
 import { OfflineIndicator } from './components/PWAInstallButton';
 import { BottomShutterBar, CameraDialMode } from './components/BottomShutterBar';
@@ -86,6 +87,7 @@ import { OpticsDrawer } from './components/OpticsDrawer';
 import { PresetsDrawer } from './components/PresetsDrawer';
 import { FilterCarousel } from './components/FilterCarousel';
 import { GalleryModal } from './components/GalleryModal';
+import { ZoomControlBar } from './components/ZoomControlBar';
 import { TimedBurstSettingsSheet } from './components/TimedBurstSettingsSheet';
 import {
   TimedBurstCompleteModal,
@@ -189,7 +191,10 @@ export default function App() {
   const [galleryOpen, setGalleryOpen] = useState<boolean>(false);
   const [captures, setCaptures] = useState<CaptureItem[]>([]);
   const [toastMsg, setToastMsg] = useState<string>('');
-  const [flashActive, setFlashActive] = useState<boolean>(false);
+  const [captureFlash, setCaptureFlash] = useState<{
+    nonce: number;
+    variant: 'photo' | 'video-start' | 'video-stop' | 'burst';
+  } | null>(null);
   const [retinaFlashActive, setRetinaFlashActive] = useState<boolean>(false);
   const [countdownVal, setCountdownVal] = useState<number | null>(null);
   const [dragOver, setDragOver] = useState<boolean>(false);
@@ -213,6 +218,13 @@ export default function App() {
     hardwareMode: string | null;
   }>({ error: null, hardwareAppliedEv: null, hardwareMode: null });
   const [hwZoomSupported, setHwZoomSupported] = useState<boolean>(false);
+  const [hwZoomBounds, setHwZoomBounds] = useState<{ supported: boolean; min: number; max: number }>({
+    supported: false,
+    min: 1,
+    max: 1,
+  });
+  const [liveZoom, setLiveZoom] = useState<number>(() => pro.zoom);
+  const [pinchGestureActive, setPinchGestureActive] = useState<boolean>(false);
   const [panoActive, setPanoActive] = useState<boolean>(false);
   const [panoStatus, setPanoStatus] = useState<{ slices: number; pct: number }>({ slices: 0, pct: 0 });
   const [tlFramesCount, setTlFramesCount] = useState<number>(0);
@@ -303,6 +315,8 @@ export default function App() {
   const countdownTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const focusHudTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const captureFlashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const captureFlashNonceRef = useRef<number>(0);
   const capturingFlashRef = useRef<boolean>(false);
   const leAccumulatorRef = useRef<LongExposureAccumulator>(new LongExposureAccumulator());
   const lePlanRef = useRef<ExposurePlan | null>(null);
@@ -318,6 +332,20 @@ export default function App() {
     inFlight: boolean;
     pending: { ev: number; aeLocked: boolean; manualShutterLocked: boolean } | null;
   }>({ inFlight: false, pending: null });
+  const zoomQueueRef = useRef<{
+    inFlight: boolean;
+    pending: number | null;
+    lastApplied: number | null;
+  }>({ inFlight: false, pending: null, lastApplied: null });
+  const liveZoomRef = useRef<number>(pro.zoom);
+  const liveZoomActiveRef = useRef<boolean>(false);
+  const pinchTouchRef = useRef<{
+    active: boolean;
+    startDist: number;
+    startZoom: number;
+    lastZoom: number;
+  }>({ active: false, startDist: 0, startZoom: 1.0, lastZoom: 1.0 });
+  const pinchSuppressClickUntilRef = useRef<number>(0);
   const mpTrackersRef = useRef<MediaPipeTrackers | null>(null);
   const hasRequestedInitialCamRef = useRef<boolean>(false);
   const camStartSeqRef = useRef<number>(0);
@@ -468,7 +496,9 @@ export default function App() {
     engineRef.current.color = color;
     engineRef.current.detail = detail;
     engineRef.current.fx = fx;
-    engineRef.current.pro = pro;
+    engineRef.current.pro = liveZoomActiveRef.current
+      ? { ...pro, zoom: liveZoomRef.current }
+      : pro;
     engineRef.current.studio = studio;
     engineRef.current.isRecording = isRecording;
     engineRef.current.dialMode = dialMode;
@@ -498,6 +528,13 @@ export default function App() {
     autoFrameEnabled,
     debugOverlay,
   ]);
+
+  useEffect(() => {
+    if (!liveZoomActiveRef.current) {
+      liveZoomRef.current = pro.zoom;
+      setLiveZoom(pro.zoom);
+    }
+  }, [pro.zoom]);
 
   // Save key user preferences
   useEffect(() => {
@@ -552,6 +589,21 @@ export default function App() {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     toastTimerRef.current = setTimeout(() => setToastMsg(''), 2300);
   }, []);
+
+  const triggerCaptureFlash = useCallback(
+    (variant: 'photo' | 'video-start' | 'video-stop' | 'burst') => {
+      if (captureFlashTimerRef.current) {
+        clearTimeout(captureFlashTimerRef.current);
+      }
+      const nextNonce = captureFlashNonceRef.current + 1;
+      captureFlashNonceRef.current = nextNonce;
+      setCaptureFlash({ nonce: nextNonce, variant });
+      captureFlashTimerRef.current = setTimeout(() => {
+        setCaptureFlash((cur) => (cur?.nonce === nextNonce ? null : cur));
+      }, 380);
+    },
+    []
+  );
 
   const playBeep = useCallback((freq = 880, dur = 0.08, vol = 0.07) => {
     try {
@@ -992,6 +1044,9 @@ export default function App() {
       setAeLocked(false);
       setExposureStatus({ error: null, hardwareAppliedEv: null, hardwareMode: null });
       setHwZoomSupported(false);
+      setHwZoomBounds({ supported: false, min: 1, max: 1 });
+      zoomQueueRef.current.pending = null;
+      zoomQueueRef.current.lastApplied = null;
       resetTrackingPipeline();
       if (engineRef.current.inputType === 'webcam' || nextStatus === 'photo') {
         engineRef.current.inputType = nextStatus === 'photo' ? 'image' : 'idle';
@@ -1089,13 +1144,16 @@ export default function App() {
             torch?: boolean;
           };
           if (caps.zoom && caps.zoom.max > caps.zoom.min) {
+            const zMin = caps.zoom.min || 1;
+            const zMax = caps.zoom.max || 1;
             engineRef.current.hardwareZoom = {
               supported: true,
-              min: caps.zoom.min || 1,
-              max: caps.zoom.max || 1,
+              min: zMin,
+              max: zMax,
               step: caps.zoom.step || 0.1,
             };
             setHwZoomSupported(true);
+            setHwZoomBounds({ supported: true, min: zMin, max: zMax });
           }
           if (caps.torch) {
             engineRef.current.hardwareTorch = { supported: true };
@@ -1216,7 +1274,7 @@ export default function App() {
   }, [getAndroidBridge, startLiveWebcam]);
 
   const flipCameraLens = useCallback(async () => {
-    try { navigator.vibrate?.(10); } catch { /* ignore */ }
+    triggerHaptic('tap');
     const next: 'user' | 'environment' = facingMode === 'user' ? 'environment' : 'user';
     setFacingMode(next);
     engineRef.current.facingMode = next;
@@ -1230,26 +1288,97 @@ export default function App() {
     await startLiveWebcam(next);
   }, [facingMode, resetTrackingPipeline, startLiveWebcam]);
 
-  const setZoomLevel = useCallback(async (newZoom: number) => {
-    const z = Math.max(1.0, Math.min(8.0, Number(newZoom) || 1.0));
-    const fc = engineRef.current.focusCrop;
-    fc.anchorX = fc.sourceX;
-    fc.anchorY = fc.sourceY;
-    const isCenteredAnchor = Math.hypot(fc.anchorX - 0.5, fc.anchorY - 0.5) <= 0.08;
-
-    setPro((p) => ({ ...p, zoom: z }));
-    if (engineRef.current.inputType === 'webcam' && webcamStreamRef.current && engineRef.current.hardwareZoom.supported) {
-      try {
-        const track = webcamStreamRef.current.getVideoTracks()[0];
-        const hwTarget = isCenteredAnchor
-          ? Math.max(engineRef.current.hardwareZoom.min, Math.min(engineRef.current.hardwareZoom.max, z))
-          : engineRef.current.hardwareZoom.min;
-        await track.applyConstraints({ advanced: [{ zoom: hwTarget } as MediaTrackConstraintSet] });
-      } catch {
-        // fallback to digital zoom
-      }
+  const scheduleHardwareZoomApply = useCallback((targetZoom: number) => {
+    if (
+      engineRef.current.inputType !== 'webcam' ||
+      !webcamStreamRef.current ||
+      !engineRef.current.hardwareZoom.supported
+    ) {
+      return;
     }
+    const fc = engineRef.current.focusCrop;
+    const isCenteredAnchor = Math.hypot(fc.anchorX - 0.5, fc.anchorY - 0.5) <= 0.08;
+    const hw = engineRef.current.hardwareZoom;
+    const hwTarget = isCenteredAnchor ? clamp(targetZoom, hw.min, hw.max) : hw.min;
+
+    const q = zoomQueueRef.current;
+    if (q.lastApplied !== null && Math.abs(hwTarget - q.lastApplied) < 0.015) {
+      return;
+    }
+    q.pending = hwTarget;
+    if (q.inFlight) return;
+
+    const flush = async () => {
+      q.inFlight = true;
+      try {
+        while (q.pending !== null) {
+          const nextVal = q.pending;
+          q.pending = null;
+          const track = webcamStreamRef.current?.getVideoTracks()[0];
+          if (!track?.applyConstraints) break;
+          try {
+            await track.applyConstraints({
+              advanced: [{ zoom: nextVal } as MediaTrackConstraintSet],
+            });
+            q.lastApplied = nextVal;
+          } catch {
+            break;
+          }
+        }
+      } finally {
+        q.inFlight = false;
+      }
+    };
+    void flush();
   }, []);
+
+  const handleContinuousZoom = useCallback(
+    (newZoom: number, isContinuous = false) => {
+      const ft = faceTrackRef.current;
+      if (ft.lock.active) {
+        const zMin = 1.0;
+        const zMax = Math.max(1.0, ft.vcam.zoomMax);
+        const clamped = clamp(Number(newZoom) || 1.0, zMin, zMax);
+        const base = Math.max(1.0, ft.vcam.base);
+        ft.vcam.user = clamp(clamped / base, zMin / base, zMax / base);
+        liveZoomRef.current = clamped;
+        setLiveZoom(clamped);
+        if (!isContinuous) {
+          syncTrackingHudNow();
+        }
+        return;
+      }
+
+      const hw = engineRef.current.hardwareZoom;
+      const minZ = hw.supported ? Math.min(1.0, Math.max(0.5, hw.min)) : 1.0;
+      const maxZ = hw.supported ? Math.max(8.0, hw.max) : 8.0;
+      const z = clamp(Number(newZoom) || 1.0, minZ, maxZ);
+
+      const fc = engineRef.current.focusCrop;
+      if (!isContinuous) {
+        fc.anchorX = fc.sourceX;
+        fc.anchorY = fc.sourceY;
+      }
+
+      liveZoomActiveRef.current = isContinuous;
+      liveZoomRef.current = z;
+      engineRef.current.pro = { ...engineRef.current.pro, zoom: z };
+      setLiveZoom(z);
+      scheduleHardwareZoomApply(z);
+
+      if (!isContinuous) {
+        setPro((p) => (Math.abs(p.zoom - z) < 0.005 ? p : { ...p, zoom: z }));
+      }
+    },
+    [scheduleHardwareZoomApply, syncTrackingHudNow]
+  );
+
+  const setZoomLevel = useCallback(
+    async (newZoom: number) => {
+      handleContinuousZoom(newZoom, false);
+    },
+    [handleContinuousZoom]
+  );
 
   const unlockTrackedSubject = useCallback(() => {
     const ft = faceTrackRef.current;
@@ -1655,8 +1784,8 @@ export default function App() {
       const useFlash = eng.flashMode === 'on' || (eng.flashMode === 'auto' && eng.avgSceneLum < 92);
 
       if (!useFlash) {
-        setFlashActive(true);
-        setTimeout(() => setFlashActive(false), 95);
+        triggerHaptic('photo');
+        triggerCaptureFlash('photo');
         captureSnapshotNow(
           false,
           false,
@@ -1674,6 +1803,7 @@ export default function App() {
         setRetinaFlashActive(true);
         const preDelayMs = eng.inputType === 'webcam' ? 280 : 120;
         setTimeout(() => {
+          triggerHaptic('photo');
           captureSnapshotNow(
             true,
             true,
@@ -1684,7 +1814,7 @@ export default function App() {
           setTimeout(() => {
             setRetinaFlashActive(false);
             capturingFlashRef.current = false;
-          }, 180);
+          }, 200);
         }, preDelayMs);
         return;
       }
@@ -1692,12 +1822,10 @@ export default function App() {
       void (async () => {
         const torchLit = eng.inputType === 'webcam' ? await setTrackTorch(true) : false;
 
-        if (!torchLit) {
-          setFlashActive(true);
-        }
-
         const preDelayMs = torchLit ? 260 : 95;
         setTimeout(() => {
+          triggerHaptic('photo');
+          triggerCaptureFlash(torchLit ? 'burst' : 'photo');
           captureSnapshotNow(
             !torchLit,
             false,
@@ -1707,13 +1835,12 @@ export default function App() {
           );
           setTimeout(() => {
             if (torchLit) void setTrackTorch(false);
-            setFlashActive(false);
             capturingFlashRef.current = false;
           }, 120);
         }, preDelayMs);
       })();
     },
-    [captureSnapshotNow, setTrackTorch]
+    [captureSnapshotNow, setTrackTorch, triggerCaptureFlash]
   );
 
   const applyCinemaTrackConstraints = useCallback(
@@ -1753,9 +1880,12 @@ export default function App() {
     setTlFramesCount(0);
 
     if (frames.length === 0) {
+      triggerHaptic('tap');
       showToast('Time-Lapse cancelled (0 frames)');
       return;
     }
+    triggerHaptic('video-stop');
+    triggerCaptureFlash('video-stop');
     if (typeof MediaRecorder === 'undefined') {
       showToast('Video encoder unavailable');
       return;
@@ -1810,13 +1940,16 @@ export default function App() {
       sCtx.drawImage(frames[idx], 0, 0, stitchCanvas.width, stitchCanvas.height);
       idx++;
     }, Math.round(1000 / 24));
-  }, [addCapture, showToast]);
+  }, [addCapture, showToast, triggerCaptureFlash]);
 
   const stopVideoRecording = useCallback(() => {
     if (timelapseTimerRef.current) {
       void stopTimelapseRecording();
       return;
     }
+    const wasRecording =
+      engineRef.current.isRecording ||
+      (mediaRecorderRef.current !== null && mediaRecorderRef.current.state !== 'inactive');
     if (recTimerRef.current) {
       clearInterval(recTimerRef.current);
       recTimerRef.current = null;
@@ -1833,7 +1966,12 @@ export default function App() {
     setRetinaFlashActive(false);
     engineRef.current.isRecording = false;
     setIsRecording(false);
-  }, [setTrackTorch, stopTimelapseRecording]);
+    if (wasRecording) {
+      triggerHaptic('video-stop');
+      triggerCaptureFlash('video-stop');
+      playBeep(760, 0.055, 0.06);
+    }
+  }, [playBeep, setTrackTorch, stopTimelapseRecording, triggerCaptureFlash]);
 
   const startTimelapseRecording = useCallback(() => {
     const out = outCanvasRef.current;
@@ -1861,6 +1999,8 @@ export default function App() {
     snapFrame();
     setIsRecording(true);
     setRecordingSeconds(0);
+    triggerHaptic('video-start');
+    triggerCaptureFlash('video-start');
     playBeep(980, 0.06, 0.07);
     showToast(`Time-Lapse every ${intervalSec}s started`);
 
@@ -1875,7 +2015,7 @@ export default function App() {
     recTimerRef.current = setInterval(() => {
       setRecordingSeconds((s) => s + 1);
     }, 1000);
-  }, [playBeep, renderCleanExportFrame, showToast, stopTimelapseRecording]);
+  }, [playBeep, renderCleanExportFrame, showToast, stopTimelapseRecording, triggerCaptureFlash]);
 
   const startVideoRecording = useCallback(async () => {
     if (engineRef.current.dialMode === 'timelapse') {
@@ -1885,6 +2025,7 @@ export default function App() {
     const out = outCanvasRef.current;
     const recSource = recCanvasRef.current || out;
     if (!out || !recSource || typeof MediaRecorder === 'undefined') {
+      triggerHaptic('error');
       showToast('Video recording unsupported in this browser');
       return;
     }
@@ -1946,6 +2087,8 @@ export default function App() {
       recTimerRef.current = setInterval(() => {
         setRecordingSeconds((s) => s + 1);
       }, 1000);
+      triggerHaptic('video-start');
+      triggerCaptureFlash('video-start');
       playBeep(980, 0.06, 0.07);
       showToast(
         isSlomo
@@ -1958,9 +2101,18 @@ export default function App() {
         micStreamRef.current = null;
       }
       engineRef.current.isRecording = false;
+      triggerHaptic('error');
       showToast('Could not start video recording');
     }
-  }, [addCapture, playBeep, renderCleanExportFrame, setTrackTorch, showToast, startTimelapseRecording]);
+  }, [
+    addCapture,
+    playBeep,
+    renderCleanExportFrame,
+    setTrackTorch,
+    showToast,
+    startTimelapseRecording,
+    triggerCaptureFlash,
+  ]);
 
   const updatePanoPreviewUi = useCallback((pct: number) => {
     const stitcher = panoStitcherRef.current;
@@ -1998,8 +2150,8 @@ export default function App() {
       showToast('Panorama capture empty');
       return;
     }
-    setFlashActive(true);
-    setTimeout(() => setFlashActive(false), 95);
+    triggerHaptic('photo');
+    triggerCaptureFlash('photo');
     playBeep(1120, 0.06, 0.07);
     const meta = buildCurrentExposureMeta();
     const url = panoCanvas.toDataURL('image/png');
@@ -2017,7 +2169,7 @@ export default function App() {
     };
     addCapture(item);
     showToast(`Panorama stitched (${totalSlices} slices)`);
-  }, [addCapture, buildCurrentExposureMeta, playBeep, showToast]);
+  }, [addCapture, buildCurrentExposureMeta, playBeep, showToast, triggerCaptureFlash]);
 
   useEffect(() => {
     panoFinishRef.current = finishPanorama;
@@ -2034,9 +2186,11 @@ export default function App() {
     panoLastFeedRef.current = performance.now();
     setPanoActive(true);
     updatePanoPreviewUi(first.progressPct);
+    triggerHaptic('video-start');
+    triggerCaptureFlash('burst');
     playBeep(860, 0.05, 0.06);
     showToast('Pan slowly right — tap Shutter when done');
-  }, [playBeep, showToast, updatePanoPreviewUi]);
+  }, [playBeep, showToast, triggerCaptureFlash, updatePanoPreviewUi]);
 
   const capturePanoManualSlice = useCallback(() => {
     const out = outCanvasRef.current;
@@ -2045,10 +2199,12 @@ export default function App() {
     const res = stitcher.processFrame(out, true);
     panoLastFeedRef.current = performance.now();
     updatePanoPreviewUi(res.progressPct);
+    triggerHaptic('burst');
+    triggerCaptureFlash('burst');
     if (stitcher.stitchedW >= stitcher.maxW - 12) {
       finishPanorama();
     }
-  }, [finishPanorama, updatePanoPreviewUi]);
+  }, [finishPanorama, triggerCaptureFlash, updatePanoPreviewUi]);
 
   const cancelLongExposure = useCallback(() => {
     const eng = engineRef.current;
@@ -2108,8 +2264,8 @@ export default function App() {
         exportWork.getContext('2d')?.drawImage(finishedRaw, 0, 0);
         gradeSensorCanvas(exportWork);
 
-        setFlashActive(true);
-        setTimeout(() => setFlashActive(false), 95);
+        triggerHaptic('photo');
+        triggerCaptureFlash('photo');
         playBeep(1120, 0.06, 0.07);
         renderCleanExportFrame(capCanvas, false, false, exportWork);
         saveCapturedCanvas(
@@ -2137,6 +2293,7 @@ export default function App() {
     playBeep,
     renderCleanExportFrame,
     saveCapturedCanvas,
+    triggerCaptureFlash,
   ]);
 
   useEffect(() => {
@@ -2219,6 +2376,8 @@ export default function App() {
         isBulb: plan.isBulb,
         frames: 0,
       });
+      triggerHaptic('video-start');
+      triggerCaptureFlash('burst');
       playBeep(860, 0.05, 0.06);
       showToast(
         plan.isBulb
@@ -2226,7 +2385,7 @@ export default function App() {
           : `Exposing ${plan.option.label} (${plan.badge})`
       );
     },
-    [cancelLongExposure, finalizeLongExposure, getSourceDims, getTargetAspect, playBeep, showToast]
+    [cancelLongExposure, finalizeLongExposure, getSourceDims, getTargetAspect, playBeep, showToast, triggerCaptureFlash]
   );
 
   const handleSelectShutterSpeed = useCallback(
@@ -2436,17 +2595,19 @@ export default function App() {
 
         renderCleanExportFrame(capCanvas, useFlash, eng.facingMode === 'user');
 
+        triggerHaptic('burst');
         if (useFlash) {
           if (eng.facingMode === 'user') {
             setRetinaFlashActive(true);
-            setTimeout(() => setRetinaFlashActive(false), 120);
+            setTimeout(() => setRetinaFlashActive(false), 140);
           } else {
-            setFlashActive(true);
-            setTimeout(() => setFlashActive(false), 85);
+            triggerCaptureFlash('burst');
           }
           if (eng.inputType === 'webcam' && eng.hardwareTorch.supported) {
             setTimeout(() => void setTrackTorch(false), 120);
           }
+        } else {
+          triggerCaptureFlash('burst');
         }
 
         if (cfg.captureSound) {
@@ -2512,6 +2673,7 @@ export default function App() {
       renderCleanExportFrame,
       setTrackTorch,
       showToast,
+      triggerCaptureFlash,
     ]
   );
 
@@ -2756,7 +2918,6 @@ export default function App() {
   }, [cameraActive, isRecording]);
 
   const handleShutterAction = useCallback(() => {
-    try { navigator.vibrate?.(14); } catch { /* ignore */ }
     const eng = engineRef.current;
     if (
       eng.inputType === 'idle' &&
@@ -2765,6 +2926,7 @@ export default function App() {
       !panoStitcherRef.current.active &&
       !eng.computational.leActive
     ) {
+      triggerHaptic('error');
       showToast('Allow camera access or import a photo first');
       return;
     }
@@ -2781,9 +2943,11 @@ export default function App() {
         tbStatusRef.current === 'preparing' ||
         tbStatusRef.current === 'paused'
       ) {
+        triggerHaptic('tap');
         pauseTimedBurstCapture();
         setTbStopDialogOpen(true);
       } else if (tbStatusRef.current === 'countdown') {
+        triggerHaptic('tap');
         clearTimedBurstTimers();
         if (tbSessionRef.current) {
           void deleteSessionFramesAndSession(tbSessionRef.current.id).catch(() => {});
@@ -2791,6 +2955,7 @@ export default function App() {
         }
         setTbStatus('idle');
       } else {
+        triggerHaptic('tap');
         void startTimedBurstCapture(null);
       }
       return;
@@ -2830,6 +2995,7 @@ export default function App() {
 
     const timerSec = pro.timerSec;
     if (timerSec > 0) {
+      triggerHaptic('tap');
       if (countdownTimerRef.current) clearInterval(countdownTimerRef.current);
       let rem = Math.max(1, Math.round(timerSec));
       setCountdownVal(rem);
@@ -3135,13 +3301,13 @@ export default function App() {
               cropX = clamp(vc.x + (vc.w - cropW) * 0.5, 0, Math.max(0, sw - cropW));
               cropY = clamp(vc.y + (vc.h - cropH) * 0.5, 0, Math.max(0, sh - cropH));
             } else {
-              const activeZoom = eng.pro.zoom;
+              const activeZoom = liveZoomActiveRef.current ? liveZoomRef.current : eng.pro.zoom;
               const isCenteredAnchor = Math.hypot(fc.anchorX - 0.5, fc.anchorY - 0.5) <= 0.08;
               const hwCovered =
                 eng.inputType === 'webcam' && eng.hardwareZoom.supported && isCenteredAnchor
-                  ? Math.min(activeZoom, eng.hardwareZoom.max)
+                  ? clamp(activeZoom, eng.hardwareZoom.min, eng.hardwareZoom.max)
                   : 1.0;
-              const digitalZoom = Math.max(1.0, activeZoom / hwCovered);
+              const digitalZoom = Math.max(1.0, activeZoom / Math.max(0.1, hwCovered));
               cropW = baseCropW / digitalZoom;
               cropH = baseCropH / digitalZoom;
               const anchorPxX = baseCropX + fc.anchorX * baseCropW;
@@ -3751,6 +3917,7 @@ export default function App() {
       if (countdownTimerRef.current) clearInterval(countdownTimerRef.current);
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
       if (focusHudTimerRef.current) clearTimeout(focusHudTimerRef.current);
+      if (captureFlashTimerRef.current) clearTimeout(captureFlashTimerRef.current);
       if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
         try {
           mediaRecorderRef.current.stop();
@@ -3829,7 +3996,7 @@ export default function App() {
 
   const handleSelectDialMode = (nextDial: CameraDialMode) => {
     if (nextDial === dialMode) return;
-    try { navigator.vibrate?.(8); } catch { /* ignore */ }
+    triggerHaptic('dial');
     if (isRecording) stopVideoRecording();
     if (engineRef.current.computational.leActive) cancelLongExposure();
     if (panoStitcherRef.current.active) cancelPanorama();
@@ -4303,9 +4470,12 @@ export default function App() {
           if (f) loadImageFile(f);
         }}
         onWheel={(e) => {
-          if ((e.target as HTMLElement).closest('aside')) return;
-          const step = e.deltaY < 0 ? 0.15 : -0.15;
-          setZoomLevel(pro.zoom + step);
+          if ((e.target as HTMLElement).closest('aside, [role="slider"]')) return;
+          const factor = e.deltaY < 0 ? 1.08 : 1 / 1.08;
+          const baseZoom = faceTrackRef.current.lock.active
+            ? faceTrackRef.current.vcam.zoom
+            : liveZoomRef.current;
+          handleContinuousZoom(baseZoom * factor, false);
         }}
         className="relative flex-1 min-w-0 min-h-[240px] bg-black flex flex-col items-center justify-center px-1 sm:px-3 py-1 overflow-hidden"
       >
@@ -4530,9 +4700,58 @@ export default function App() {
           </div>
         )}
 
-        {/* Live Viewfinder Canvas (Unobstructed, Clean) */}
+        {/* Live Viewfinder Canvas (Unobstructed, Clean, Pinch-to-Zoom + Tap-to-Lock) */}
         <canvas
           ref={outCanvasRef}
+          onTouchStart={(e) => {
+            if (e.touches.length === 2) {
+              const t0 = e.touches[0];
+              const t1 = e.touches[1];
+              const dist = Math.max(12, Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY));
+              const startZ = faceTrackRef.current.lock.active
+                ? faceTrackRef.current.vcam.zoom
+                : liveZoomRef.current;
+              const fc = engineRef.current.focusCrop;
+              fc.anchorX = fc.sourceX;
+              fc.anchorY = fc.sourceY;
+              pinchTouchRef.current = {
+                active: true,
+                startDist: dist,
+                startZoom: startZ,
+                lastZoom: startZ,
+              };
+              pinchSuppressClickUntilRef.current = performance.now() + 500;
+              setPinchGestureActive(true);
+            }
+          }}
+          onTouchMove={(e) => {
+            if (pinchTouchRef.current.active && e.touches.length === 2) {
+              const t0 = e.touches[0];
+              const t1 = e.touches[1];
+              const dist = Math.max(12, Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY));
+              const ratio = dist / Math.max(12, pinchTouchRef.current.startDist);
+              const nextZoom = pinchTouchRef.current.startZoom * Math.pow(ratio, 1.05);
+              pinchTouchRef.current.lastZoom = nextZoom;
+              pinchSuppressClickUntilRef.current = performance.now() + 450;
+              handleContinuousZoom(nextZoom, true);
+            }
+          }}
+          onTouchEnd={(e) => {
+            if (pinchTouchRef.current.active && e.touches.length < 2) {
+              pinchTouchRef.current.active = false;
+              pinchSuppressClickUntilRef.current = performance.now() + 350;
+              setPinchGestureActive(false);
+              handleContinuousZoom(pinchTouchRef.current.lastZoom, false);
+            }
+          }}
+          onTouchCancel={() => {
+            if (pinchTouchRef.current.active) {
+              pinchTouchRef.current.active = false;
+              pinchSuppressClickUntilRef.current = performance.now() + 350;
+              setPinchGestureActive(false);
+              handleContinuousZoom(pinchTouchRef.current.lastZoom, false);
+            }
+          }}
           onContextMenu={(e) => {
             if (faceTrackRef.current.lock.active) {
               e.preventDefault();
@@ -4540,6 +4759,7 @@ export default function App() {
             }
           }}
           onClick={(e) => {
+            if (performance.now() < pinchSuppressClickUntilRef.current) return;
             const rect = e.currentTarget.getBoundingClientRect();
             if (rect.width <= 0 || rect.height <= 0) return;
             const nx = Math.max(0.01, Math.min(0.99, (e.clientX - rect.left) / rect.width));
@@ -4590,8 +4810,11 @@ export default function App() {
             engineRef.current.eyes.cursorX = Math.max(-1, Math.min(1, ((e.clientX - rect.left) / rect.width - 0.5) * 2));
             engineRef.current.eyes.cursorY = Math.max(-1, Math.min(1, ((e.clientY - rect.top) / rect.height - 0.5) * 2));
           }}
-          onDoubleClick={flipCameraLens}
-          className="block bg-black cursor-crosshair"
+          onDoubleClick={() => {
+            if (performance.now() < pinchSuppressClickUntilRef.current) return;
+            void flipCameraLens();
+          }}
+          className="block bg-black cursor-crosshair touch-none"
         />
 
         {/* Camera Startup, Permission Error, Imported Photo Switchback & Model Status Overlays */}
@@ -4828,91 +5051,31 @@ export default function App() {
           })()}
 
           <div className="flex flex-wrap items-center justify-center gap-1.5">
-            {cameraActive && (
-              <div className="flex items-center gap-1 px-2 py-0.5 rounded-full bg-black/70 backdrop-blur-sm border border-white/10 text-[10px] font-mono">
-                {trackingHud.locked ? (
-                  <>
-                    <span className="text-[#4ade80] font-semibold whitespace-nowrap">
-                      {trackingHud.lost > 0
-                        ? `SEARCH (${trackingHud.lost})`
-                        : `#${trackingHud.lockId} ${trackingHud.zoom.toFixed(1)}×`}
-                    </span>
-                    {trackingHud.pinchEngaged && (
-                      <span className="text-[#22d3ee] font-semibold">PINCH</span>
-                    )}
-                    <button
-                      type="button"
-                      onClick={unlockTrackedSubject}
-                      className="px-1.5 py-0.5 rounded bg-white/15 hover:bg-white/25 text-white cursor-pointer whitespace-nowrap"
-                      title="Unlock subject (c / right-click)"
-                    >
-                      Unlock
-                    </button>
-                  </>
-                ) : (
-                  <>
-                    <span className="text-zinc-300 whitespace-nowrap">
-                      Tap face ({trackingHud.tracksCount})
-                    </span>
-                    {trackingHud.tracksCount > 0 && (
-                      <button
-                        type="button"
-                        onClick={lockLargestSubject}
-                        className="px-1.5 py-0.5 rounded bg-[#facc15]/20 hover:bg-[#facc15]/30 text-[#facc15] cursor-pointer whitespace-nowrap"
-                        title="Lock largest face (l)"
-                      >
-                        Lock
-                      </button>
-                    )}
-                  </>
-                )}
-                <button
-                  type="button"
-                  onClick={() => adjustVirtualZoomStep(1 / 1.15)}
-                  className="h-5 px-1.5 rounded bg-white/10 hover:bg-white/20 text-zinc-200 cursor-pointer"
-                  title="Zoom out (-)"
-                >
-                  -
-                </button>
-                <button
-                  type="button"
-                  onClick={() => adjustVirtualZoomStep(1.15)}
-                  className="h-5 px-1.5 rounded bg-white/10 hover:bg-white/20 text-zinc-200 cursor-pointer"
-                  title="Zoom in (+)"
-                >
-                  +
-                </button>
-                <button
-                  type="button"
-                  onClick={resetVirtualZoom}
-                  className="h-5 px-1.5 rounded bg-white/10 hover:bg-white/20 text-zinc-300 cursor-pointer whitespace-nowrap"
-                  title="Reset zoom (0)"
-                >
-                  Reset
-                </button>
-              </div>
-            )}
-
-            <div className="flex items-center gap-0.5 px-2 py-0.5 rounded-full bg-black/55 backdrop-blur-sm">
-              {pro.zoomShortcuts.map((z) => {
-                const active = Math.abs(pro.zoom - z) < 0.08;
-                return (
-                  <button
-                    key={z}
-                    type="button"
-                    onClick={() => setZoomLevel(z)}
-                    className={`h-6 px-2 rounded-full text-[11px] font-mono transition-colors cursor-pointer whitespace-nowrap ${
-                      active ? 'text-[#facc15] font-semibold bg-white/10' : 'text-zinc-400 hover:text-white'
-                    }`}
-                  >
-                    {z}×
-                  </button>
-                );
-              })}
-              {cameraActive && hwZoomSupported && (
-                <span className="text-[9px] font-mono text-zinc-500 pl-1">OPT</span>
-              )}
-            </div>
+            <ZoomControlBar
+              zoom={
+                trackingHud.locked && !pinchGestureActive
+                  ? trackingHud.zoom
+                  : liveZoom
+              }
+              minZoom={
+                trackingHud.locked
+                  ? 1.0
+                  : hwZoomBounds.supported
+                  ? Math.min(1.0, Math.max(0.5, hwZoomBounds.min))
+                  : 1.0
+              }
+              maxZoom={
+                trackingHud.locked
+                  ? 3.5
+                  : hwZoomBounds.supported
+                  ? Math.max(8.0, hwZoomBounds.max)
+                  : 8.0
+              }
+              shortcuts={pro.zoomShortcuts}
+              hwZoomSupported={cameraActive && hwZoomSupported}
+              isPinching={pinchGestureActive}
+              onZoomChange={handleContinuousZoom}
+            />
 
             <button
               type="button"
@@ -5023,17 +5186,48 @@ export default function App() {
           </div>
         )}
 
-        {/* Mechanical Shutter Blink (non-white; white flash is front-camera Retina Flash only) */}
-        <div
-          className={`fixed inset-0 bg-black pointer-events-none z-[70] transition-opacity duration-75 ${
-            flashActive ? 'opacity-70' : 'opacity-0'
-          }`}
-          aria-hidden="true"
-        />
+        {/* Smooth Viewfinder Frame Flash & Optical Shutter Animation (Photo, Burst, Video Start/Stop) */}
+        {captureFlash && (
+          <>
+            <div
+              key={`vf-${captureFlash.nonce}`}
+              className={`absolute inset-0 pointer-events-none z-[25] border-2 rounded-lg ${
+                captureFlash.variant === 'video-start'
+                  ? 'border-[#ef4444]/85 capture-flash-video-start capture-flash-bg-video-start'
+                  : captureFlash.variant === 'video-stop'
+                  ? 'border-[#facc15]/70 capture-flash-video-stop capture-flash-bg-video-stop'
+                  : captureFlash.variant === 'burst'
+                  ? 'border-white/55 capture-flash-burst capture-flash-bg-burst'
+                  : 'border-white/80 capture-flash-photo capture-flash-bg-photo'
+              }`}
+              aria-hidden="true"
+            />
+            {captureFlash.variant === 'photo' && (
+              <div
+                key={`curtain-${captureFlash.nonce}`}
+                className="fixed inset-0 bg-black pointer-events-none z-[68] capture-flash-curtain"
+                aria-hidden="true"
+              />
+            )}
+            <div
+              key={`screen-${captureFlash.nonce}`}
+              className={`fixed inset-0 pointer-events-none z-[70] ${
+                captureFlash.variant === 'video-start'
+                  ? 'capture-flash-video-start capture-flash-screen-video-start'
+                  : captureFlash.variant === 'video-stop'
+                  ? 'capture-flash-video-stop capture-flash-screen-video-stop'
+                  : captureFlash.variant === 'burst'
+                  ? 'capture-flash-burst capture-flash-screen-burst'
+                  : 'capture-flash-photo capture-flash-screen-photo'
+              }`}
+              aria-hidden="true"
+            />
+          </>
+        )}
 
         {/* Front-Facing Warm-Toned Retina Screen Flash */}
         <div
-          className="fixed inset-0 pointer-events-none z-[70] transition-opacity duration-150"
+          className="fixed inset-0 pointer-events-none z-[70] transition-opacity duration-200 ease-out"
           style={{
             opacity: retinaFlashActive ? 0.22 + (pro.retinaFlashIntensity / 100) * 0.78 : 0,
             background: 'radial-gradient(circle at center, #fffaf0 0%, #fff1d8 55%, #ffe2b8 100%)',
@@ -5194,6 +5388,8 @@ export default function App() {
             ? findShutterOption(pro.longExposure.duration).shortLabel
             : undefined
         }
+        captureFlashNonce={captureFlash?.nonce ?? 0}
+        captureFlashVariant={captureFlash?.variant ?? 'photo'}
         captures={captures}
         activePanel={activeBottomPanel}
         onSelectDialMode={handleSelectDialMode}

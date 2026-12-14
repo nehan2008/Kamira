@@ -90,3 +90,170 @@ input[type="range"].analog-slider::-moz-range-thumb {
 .darkroom-scroll::-webkit-scrollbar-thumb:hover {
   background: rgba(250, 204, 21, 0.5);
 }
+
+/* Smooth capture flash & shutter tactile animations (compositor-only: opacity + transform) */
+@keyframes captureFlashPhoto {
+  0% {
+    opacity: 0;
+    transform: scale(0.99);
+  }
+  18% {
+    opacity: 0.78;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.015);
+  }
+}
+
+@keyframes captureFlashShutterBlink {
+  0% {
+    opacity: 0;
+  }
+  22% {
+    opacity: 0.42;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes captureFlashBurst {
+  0% {
+    opacity: 0;
+  }
+  22% {
+    opacity: 0.48;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes captureFlashVideoStart {
+  0% {
+    opacity: 0;
+    transform: scale(0.985);
+  }
+  20% {
+    opacity: 0.74;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.02);
+  }
+}
+
+@keyframes captureFlashVideoStop {
+  0% {
+    opacity: 0;
+    transform: scale(1.01);
+  }
+  22% {
+    opacity: 0.62;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.995);
+  }
+}
+
+@keyframes shutterRingRipple {
+  0% {
+    opacity: 0.72;
+    transform: scale(0.96);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.42);
+  }
+}
+
+.capture-flash-photo {
+  animation: captureFlashPhoto 280ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  will-change: opacity, transform;
+}
+
+.capture-flash-curtain {
+  animation: captureFlashShutterBlink 150ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  will-change: opacity;
+}
+
+.capture-flash-burst {
+  animation: captureFlashBurst 160ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  will-change: opacity;
+}
+
+.capture-flash-video-start {
+  animation: captureFlashVideoStart 320ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  will-change: opacity, transform;
+}
+
+.capture-flash-video-stop {
+  animation: captureFlashVideoStop 260ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  will-change: opacity, transform;
+}
+
+.shutter-ring-ripple {
+  animation: shutterRingRipple 320ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  will-change: opacity, transform;
+}
+
+.capture-flash-bg-photo {
+  background: radial-gradient(circle at center, rgba(255, 255, 255, 0.68) 0%, rgba(255, 255, 255, 0.32) 65%, rgba(255, 255, 255, 0.52) 100%);
+}
+
+.capture-flash-bg-video-start {
+  background: radial-gradient(circle at center, rgba(239, 68, 68, 0.18) 0%, rgba(239, 68, 68, 0.34) 68%, rgba(255, 255, 255, 0.22) 100%);
+}
+
+.capture-flash-bg-video-stop {
+  background: radial-gradient(circle at center, rgba(255, 255, 255, 0.16) 0%, rgba(250, 204, 21, 0.22) 72%, rgba(255, 255, 255, 0.24) 100%);
+}
+
+.capture-flash-bg-burst {
+  background: radial-gradient(circle at center, rgba(255, 255, 255, 0.38) 0%, rgba(255, 255, 255, 0.14) 100%);
+}
+
+.capture-flash-screen-photo {
+  background: radial-gradient(circle at center, rgba(255, 255, 255, 0.32) 0%, rgba(255, 255, 255, 0.14) 100%);
+}
+
+.capture-flash-screen-video-start {
+  background: radial-gradient(circle at center, rgba(239, 68, 68, 0.08) 0%, rgba(239, 68, 68, 0.24) 100%);
+}
+
+.capture-flash-screen-video-stop {
+  background: radial-gradient(circle at center, rgba(255, 255, 255, 0.08) 0%, rgba(250, 204, 21, 0.18) 100%);
+}
+
+.capture-flash-screen-burst {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .capture-flash-photo,
+  .capture-flash-video-start,
+  .capture-flash-video-stop {
+    animation-duration: 140ms;
+    transform: none !important;
+  }
+  .capture-flash-curtain,
+  .capture-flash-burst {
+    animation-duration: 110ms;
+  }
+  .shutter-ring-ripple {
+    animation-duration: 150ms;
+    transform: none !important;
+  }
+}
+
+.mode-dial-mask {
+  -webkit-mask-image: linear-gradient(to right, transparent 0%, #000 15%, #000 85%, transparent 100%);
+  mask-image: linear-gradient(to right, transparent 0%, #000 15%, #000 85%, transparent 100%);
+}
+
+
